@@ -25,14 +25,11 @@ export default class Perchd extends View {
         try { this.address = JSON.parse(r.stdout).address; } catch { this.address = null; }
         if (!this.address) throw new Error(`hc run failed: ${(r.stderr || r.stdout).trim()}`);
         if (this.gone) return this.kill();
-        this.win = openOverlay({
-          kind: "window", key: "perchd-popup", width: 0.9, height: 0.9,
-          layout: { type: "block", content: { terminal: this.address } },
-        });
-        // The window gives its terminal the keyboard; pane.focus would fail (the terminal has no pane).
-        // Wait for it to show up in the core's list, then for it to end.
+        // Wait for the terminal to show up in the core's list, peek at it, then wait for it to end.
         const alive = () => terminals().some((t) => t.address === this.address);
-        for (let i = 0; i < 20 && !alive(); i++) await cx.sleep(100);
+        for (let i = 0; i < 100 && !alive(); i++) await cx.sleep(20);
+        // A peek shows the terminal over the tab and gives it the keyboard (a window block cannot get it).
+        run("terminal.peek", { terminal: this.address });
         while (!this.gone && alive()) await cx.sleep(300);
       } catch (err) {
         notify({ title: "perchd popup failed", body: String(err?.message ?? err), level: "error" });
