@@ -20,7 +20,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from autorun import core
+from perchd import core
 
 CSWAP_DIR = Path.home() / ".local/share/claude-swap"
 _cache = None
@@ -360,3 +360,268 @@ def move(sid, target, source=None):
     acc = next((a for base, a in projects_dirs() if src.parent.parent == base), None)
     return {"id": sid, "profile_account": acc, "from": str(src), "to": str(dst), "old_root": old, "new_root": target,
             "rewritten": n, "backup": str(backup)}
+
+
+# ---------------------------------------------------------------- conversation view
+_conv_cache: dict = {}
+TOOL_WORDS = [  # (tool names, verb, noun): one dim line per turn, "ran 3 commands"
+    (("Bash", "BashOutput"), "ran", "command"), (("Edit", "MultiEdit", "NotebookEdit"), "edited", "file"),
+    (("Write",), "wrote", "file"), (("Read",), "read", "file"), (("Grep", "Glob"), "searched", "time"),
+    (("WebFetch", "WebSearch"), "looked up", "page"), (("Task", "Agent"), "started", "agent"),
+]
+_SKIP = ("<local-command", "<system", "Caveat:", "<bash-", "<task-notification", "<user-memory", "[Request interrupted")
+
+
+def _command(t):
+    """'/name args' of a `<command-name>` wrapper, else None."""
+    m = re.search(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>", t)
+    if not m:
+        return None
+    a = re.search(r"<command-args>(.*?)</command-args>", t, re.S)
+    name = m.group(1) if m.group(1).startswith("/") else "/" + m.group(1)
+    return (name + " " + (a.group(1).strip() if a else "")).strip()
+
+
+def _user_text(d):
+    """What the user typed in this line ('/cmd args' for a slash command), or None for anything else."""
+    if d.get("type") != "user" or d.get("isMeta") or d.get("isSidechain") or d.get("isCompactSummary"):
+        return None
+    t = _text((d.get("message") or {}).get("content")).strip()
+    if not t:
+        return None
+    if "<command-name>" in t:
+        return _command(t)
+    if t.startswith(_SKIP) or t.startswith("<command"):
+        return None
+    return t
+
+
+def tool_line(counts):
+    """'ran 3 commands · edited 2 files' from {tool name: count}."""
+    parts, left = [], dict(counts)
+    for names, verb, noun in TOOL_WORDS:
+        n = sum(left.pop(x, 0) for x in names)
+        if n:
+            parts.append(f"{verb} {n} {noun}{'s' if n != 1 else ''}")
+    for k, v in left.items():
+        if k in ("TodoWrite", "ToolSearch"):
+            continue
+        k = k.split("__", 2)[1] if k.startswith("mcp__") and k.count("__") >= 2 else k  # mcp__todo__update -> todo
+        parts.append(f"used {k} {v}×" if v > 1 else f"used {k}")
+    return " · ".join(parts)
+
+
+def conversation(file, turns=30, ai_lines=4, tail_bytes=3_000_000):
+    """The last `turns` exchanges of a transcript, compact, oldest first, cached by (file, size, mtime).
+
+    Items: {"k": "user", "t": text} (full text; a slash command as '/name args'),
+    {"k": "tools", "t": "ran 3 commands · read 5 files"} (one per turn) and
+    {"k": "ai", "t": first `ai_lines` lines of the turn's last reply, "cut": bool}.
+    Only the tail of a big file is read.
+    """
+    p = Path(file)
+    st = p.stat()
+    key = (str(p), st.st_size, st.st_mtime)
+    if key in _conv_cache:
+        return _conv_cache[key]
+    with open(p, "rb") as f:
+        f.seek(max(0, st.st_size - tail_bytes))
+        lines = f.read().split(b"\n")
+    if st.st_size > tail_bytes:
+        lines = lines[1:]
+    out, turn = [], None
+
+    def close():
+        if turn is None:
+            return
+        if turn["tools"]:
+            out.append({"k": "tools", "t": tool_line(turn["tools"])})
+        if turn["reply"]:
+            ls = turn["reply"].strip().splitlines()
+            out.append({"k": "ai", "t": "\n".join(ls[:ai_lines]), "cut": len(ls) > ai_lines})
+    for raw in lines:
+        if b'"type":"user"' not in raw and b'"type":"assistant"' not in raw:
+            continue
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if d.get("type") == "user":
+            u = _user_text(d)
+            if u is not None:
+                close()
+                out.append({"k": "user", "t": u})
+                turn = {"tools": {}, "reply": ""}
+        elif d.get("type") == "assistant" and not d.get("isSidechain"):
+            if turn is None:
+                turn = {"tools": {}, "reply": ""}
+            for b in (d.get("message") or {}).get("content") or []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use":
+                    turn["tools"][b.get("name", "?")] = turn["tools"].get(b.get("name", "?"), 0) + 1
+                elif b.get("type") == "text" and b.get("text", "").strip():
+                    turn["reply"] = b["text"]  # the last text of the turn is its answer
+    close()
+    starts = [i for i, x in enumerate(out) if x["k"] == "user"]
+    res = out[starts[-turns]:] if len(starts) > turns else out
+    _conv_cache.clear() if len(_conv_cache) > 64 else None
+    _conv_cache[key] = res
+    return res
+
+
+def transcript(ref, turns=30):
+    """Conversation of a session id (found under the projects dirs) or a transcript file path."""
+    if "/" in ref:
+        f = Path(ref)
+    else:
+        found = find_transcript(ref)
+        if not found:
+            raise ValueError(f"session {ref}: not found")
+        f = max(found, key=lambda x: x.stat().st_mtime)
+    return {"id": f.stem, "file": str(f), "items": conversation(f, turns)}
+
+
+# ---------------------------------------------------------------- inbox
+def repo_root(path):
+    """Nearest folder at or above `path` with `.git`, else None."""
+    p = Path(path)
+    for d in (p, *p.parents):
+        if (d / ".git").exists():
+            return str(d)
+    return None
+
+
+_CD = re.compile(r"(?:^|&&|;|\|\||\n)\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)")
+
+
+def work_paths(file, tail_bytes=3_000_000):
+    """Paths a session worked on: file arguments of Read/Edit/Write/NotebookEdit and `cd` targets in Bash."""
+    p = Path(file)
+    st = p.stat()
+    with open(p, "rb") as f:
+        f.seek(max(0, st.st_size - tail_bytes))
+        data = f.read()
+    out = []
+    for raw in data.split(b"\n"):
+        if b'"tool_use"' not in raw:
+            continue
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        cwd = d.get("cwd") or ""
+        for b in (d.get("message") or {}).get("content") or []:
+            if not isinstance(b, dict) or b.get("type") != "tool_use":
+                continue
+            inp = b.get("input") or {}
+            if b.get("name") in ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit"):
+                fp = inp.get("file_path") or inp.get("notebook_path")
+                if fp:
+                    out.append(str(Path(cwd, fp).expanduser()) if not fp.startswith(("/", "~")) else str(Path(fp).expanduser()))
+            elif b.get("name") == "Bash":
+                for m in _CD.findall(inp.get("command") or ""):
+                    t = m.strip("'\"")
+                    if "$" not in t:
+                        out.append(str(Path(cwd, t).expanduser()) if not t.startswith(("/", "~")) else str(Path(t).expanduser()))
+    return out
+
+
+def suggest(file, inbox_dirs):
+    """The project root (git root outside the inbox) where most of a session's file work happened, or None."""
+    from collections import Counter
+    roots = Counter()
+    for p in work_paths(file):
+        if any(p == i or p.startswith(i.rstrip("/") + "/") for i in inbox_dirs):
+            continue
+        r = repo_root(p if Path(p).is_dir() else str(Path(p).parent))
+        if r and "/." not in r and not any(r == i or i.startswith(r.rstrip("/") + "/") for i in inbox_dirs):
+            roots[r] += 1
+    if not roots:
+        return None
+    r, n = roots.most_common(1)[0]
+    return r if n >= 3 and n * 2 > sum(roots.values()) else None
+
+
+def inbox(dirs, limit=300):
+    """Sessions of the inbox folders (and folders below them): one entry per session, newest first."""
+    accs, out = account_map(), []
+    dirs = [str(Path(d).expanduser()) for d in dirs]
+    for base, loc_acc in projects_dirs():
+        for d in base.iterdir():
+            pre = [i for i in dirs if d.name == encode(i) or d.name.startswith(encode(i) + "-")]
+            if not pre or not d.is_dir():
+                continue
+            for f in d.glob("*.jsonl"):
+                cwd, entry = head(f)
+                inb = next((i for i in dirs if cwd and (cwd == i or cwd.startswith(i.rstrip("/") + "/"))), None)
+                if not inb or entry not in (None, "cli"):
+                    continue
+                c = parse(f)
+                if not c["messages"]:
+                    continue
+                key = f"suggest:{f}"
+                cache = _load_cache()
+                sg = cache.get(key)
+                if not sg or sg.get("size") != c["size"]:
+                    sg = {"size": c["size"], "root": suggest(f, dirs)}
+                    cache[key] = sg
+                out.append({"id": f.stem, "file": str(f), "inbox": inb, "cwd": cwd, "title": c["title"],
+                            "prompt": c["prompt"] or "(no prompt)", "last_activity": _iso(f.stat().st_mtime),
+                            "tokens": c["tokens"], "account": loc_acc or accs.get(c["account_uuid"]),
+                            "profile_account": loc_acc, "suggest": sg["root"]})
+    _save_cache()
+    out.sort(key=lambda r: r["last_activity"], reverse=True)
+    return {"folders": dirs, "sessions": out[:limit]}
+
+
+# ---------------------------------------------------------------- moving to another machine
+def export(sid, source=None):
+    """A session's files for `import_session` on another machine: {id, root, profile_account, files: {rel: b64}}."""
+    import base64
+    found = find_transcript(sid)
+    if len(found) != 1:
+        raise ValueError(f"session {sid}: {'not found' if not found else f'found {len(found)} times'}")
+    src = found[0]
+    files = {src.name: src}
+    side = src.with_suffix("")
+    if side.is_dir():
+        files.update({str(f.relative_to(src.parent)): f for f in side.rglob("*") if f.is_file()})
+    acc = next((a for base, a in projects_dirs() if src.parent.parent == base), None)
+    return {"id": sid, "root": source or git_root(head_cwd(src) or ""), "profile_account": acc,
+            "files": {k: base64.b64encode(f.read_bytes()).decode() for k, f in files.items()}}
+
+
+def import_session(target, pkg):
+    """Write an exported session into ~/.claude/projects/<target>/ (cwd fields moved from its root to `target`)."""
+    import base64
+    target = str(Path(target).expanduser())
+    if not Path(target).is_dir():
+        raise FileNotFoundError(f"folder {target} does not exist on this machine")
+    d = Path.home() / ".claude/projects" / encode(target)
+    if (d / f"{pkg['id']}.jsonl").exists() or find_transcript(pkg["id"]):
+        raise ValueError(f"session {pkg['id']} already exists on this machine")
+    n = 0
+    for rel, b64 in pkg["files"].items():
+        dst = d / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(base64.b64decode(b64))
+        if dst.suffix == ".jsonl" and pkg.get("root"):
+            n += _rewrite(dst, dst, pkg["root"], target)
+    return {"id": pkg["id"], "to": str(d / f"{pkg['id']}.jsonl"), "new_root": target, "rewritten": n,
+            "was_profile": pkg.get("profile_account")}
+
+
+def retire(sid):
+    """After a copy to another machine: move the session's files into state/moved-backups (no second resumable copy)."""
+    import shutil
+    found = find_transcript(sid)
+    if len(found) != 1:
+        raise ValueError(f"session {sid}: {'not found' if not found else f'found {len(found)} times'}")
+    src = found[0]
+    bdir = core.state("moved-backups")
+    bdir.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(bdir / f"{sid}.jsonl.orig"))
+    if src.with_suffix("").is_dir():
+        shutil.move(str(src.with_suffix("")), str(bdir / f"{sid}.orig"))
+    return {"id": sid, "backup": str(bdir / f"{sid}.jsonl.orig")}

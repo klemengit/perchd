@@ -10,8 +10,8 @@ from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Label, Select, Static
 
-from autorun import core
-from autorun.theme import P
+from perchd import core
+from perchd.theme import P
 
 # Rich-text colours, all from the Tokyo Night palette in theme.py.
 FG, FG_DARK, DIM, DARK3, INK = P["fg"], P["fg_dark"], P["comment"], P["dark3"], P["bg"]
@@ -114,8 +114,8 @@ def live_text(agents):
 
 
 def crumb(*parts, right=""):
-    """Breadcrumb line: ' autorun › projects › name', with a dim note on the right."""
-    t = Text().append(" autorun", f"bold {MAGENTA}")
+    """Breadcrumb line: ' perchd › projects › name', with a dim note on the right."""
+    t = Text().append(" perchd", f"bold {MAGENTA}")
     for i, p in enumerate(parts):
         t.append(" › ", DARK3).append(p, f"bold {FG}" if i == len(parts) - 1 else FG)
     if right:
@@ -239,7 +239,8 @@ class SettingsScreen(ModalScreen):
 
     def on_button_pressed(self, ev: Button.Pressed):
         if ev.button.id == "cancel":
-            return self.dismiss(None)
+            self.dismiss(None)
+            return
         out = {}
         for key, _ in self.FIELDS:
             v = self.query_one(f"#{key}", Input).value.strip()
@@ -250,7 +251,7 @@ class SettingsScreen(ModalScreen):
 
 
 class ProjectForm(ModalScreen):
-    """Add or edit a project; `autorun add` runs on the chosen host and validates the path there."""
+    """Add or edit a project; `perchd add` runs on the chosen host and validates the path there."""
 
     BINDINGS = [Binding("escape", "dismiss(False)", "cancel")]
 
@@ -284,7 +285,8 @@ class ProjectForm(ModalScreen):
 
     async def on_button_pressed(self, ev: Button.Pressed):
         if ev.button.id == "cancel":
-            return self.dismiss(False)
+            self.dismiss(False)
+            return
         v = {k: self.query_one(f"#{k}", Input).value.strip() for k in ("name", "path", "roadmap", "priority")}
         host = self.query_one("#host", Select).value
         err = self.query_one("#error", Static)
@@ -299,3 +301,72 @@ class ProjectForm(ModalScreen):
         if self.proj and (host, v["name"]) != (self.host, self.proj["name"]):
             await self.app.call(self.host, "remove", self.proj["name"])  # renamed or moved
         self.dismiss(True)
+
+
+# ---------------------------------------------------------------- conversation and inline prompt
+def conv_text(items, clean=lambda s: s):
+    """A session as a conversation: '❯ prompt' in blue, a dim tools line per turn, short replies."""
+    t = Text()
+    if not items:
+        return Text("(no messages yet)", DIM)
+    for x in items:
+        if x["k"] == "user":
+            if t:
+                t.append("\n")
+            t.append("❯ ", f"bold {BLUE}").append(x["t"].strip() + "\n", BLUE)
+        elif x["k"] == "tools":
+            t.append("· " + x["t"] + "\n", DIM)
+        else:
+            t.append(clean(x["t"]).rstrip() + "\n", FG_DARK)
+            if x.get("cut"):
+                t.append("…\n", DIM)
+    return t
+
+
+class PromptInput(Input):
+    """The text field of an InlinePrompt: Enter submits, Esc cancels."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def action_cancel(self):
+        self.parent.finish(None)
+
+    def on_input_submitted(self, ev: Input.Submitted):
+        ev.stop()
+        self.parent.finish(self.value.strip())
+
+
+class InlinePrompt(Horizontal):
+    """One-line question with a text field above the key bar (instead of a dialog)."""
+
+    DEFAULT_CSS = """
+    InlinePrompt { dock: bottom; height: 1; background: $tn-bg-highlight; padding: 0 1; }
+    InlinePrompt Static { width: auto; color: $tn-fg; background: $tn-bg-highlight; }
+    InlinePrompt Input { padding: 0 1; width: 1fr; background: $tn-bg-highlight; }
+    InlinePrompt Input:focus { border: none; }
+    """
+
+    def __init__(self, label, value, on_done):
+        super().__init__()
+        self.label, self.value, self.on_done = label, value, on_done
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text(self.label, FG))
+        yield PromptInput(self.value, select_on_focus=False, compact=True)
+        yield Static(Text().append("⏎", BLUE).append(" ok", DIM).append(" · ", DARK3)
+                     .append("esc", BLUE).append(" cancel", DIM))
+
+    def on_mount(self):
+        for kb in self.screen.query(KeyBar):  # both dock at the bottom: the prompt takes the key bar's place
+            kb.display = False
+        self.query_one(PromptInput).focus()
+
+    def finish(self, value):
+        scr = self.screen
+        self.remove()
+        for kb in scr.query(KeyBar):
+            kb.display = True
+        for t in scr.query(DataTable):
+            t.focus()
+            break
+        self.on_done(value)

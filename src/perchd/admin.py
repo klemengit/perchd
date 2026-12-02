@@ -4,7 +4,7 @@ import subprocess
 import sys
 from datetime import datetime
 
-from autorun import core
+from perchd import core
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -14,7 +14,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import DataTable, Static
 
-from autorun.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InputScreen, Table,
+from perchd.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InputScreen, Table,
                         KeyBar, PickHostScreen, ago, bar, crumb)
 
 
@@ -192,12 +192,12 @@ class AccountsScreen(Screen):
         h, _ = self.sel()
         if not h:
             return
-        cmd = ([sys.executable, "-m", "autorun", "add-account"] if h == "local"
+        cmd = ([sys.executable, "-m", "perchd", "add-account"] if h == "local"
                else ["ssh", "-t", *self.app.SSH_OPTS[:-4], h, f"{self.app.remote_cmd} add-account"])
         with self.app.suspend():
             print(f"\nAdding a cswap account on {h}: log in with the NEW account.\n")
             subprocess.run(cmd)
-            input("\nPress Enter to return to autorun...")
+            input("\nPress Enter to return to perchd...")
         self.action_reload()
 
     def action_copy(self):

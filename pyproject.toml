@@ -1,7 +1,7 @@
 [project]
-name = "autorun"
+name = "perchd"
 version = "0.1.0"
-description = "Add your description here"
+description = "Projects and Claude Code sessions on several machines, with scheduled unattended runs under usage caps"
 readme = "README.md"
 authors = [
     { name = "Klemen Zaletelj", email = "zaletelj.klemen@gmail.com" }
@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-autorun = "autorun:main"
+perchd = "perchd:main"
 
 [build-system]
 requires = ["uv_build>=0.13.4,<0.14.0"]

@@ -2,7 +2,7 @@
 
 `P` holds the palette. `THEME` registers it with Textual, so CSS can use
 `$tn-<name>` variables (for example `$tn-border`). Rich text in the code uses
-the same values through the constants in autorun.ui.
+the same values through the constants in perchd.ui.
 """
 
 from textual.theme import Theme
@@ -15,7 +15,7 @@ P = {
 }
 
 THEME = Theme(
-    name="autorun-tokyo-night", dark=True,
+    name="perchd-tokyo-night", dark=True,
     primary=P["blue"], secondary=P["magenta"], accent=P["blue"], foreground=P["fg"],
     background=P["bg"], surface=P["bg"], panel=P["bg_dark"], boost=P["bg_highlight"],
     success=P["green"], warning=P["yellow"], error=P["red"],

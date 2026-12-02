@@ -6,8 +6,8 @@ looked up only when `cswap run` starts. Older files keyed by number are read
 with this machine's numbering and rewritten by email (`migrate`).
 
 All days and clock times (the run window, "today", the budget days) are in
-ONE time zone, config `timezone` (default Europe/Ljubljana), on every host:
-servers often run in UTC. Stored times are ISO with their offset.
+ONE time zone, config `timezone` (default: this machine's zone), on every host:
+servers often run in UTC, so set it in each host's config. Stored times are ISO with their offset.
 """
 
 import fcntl
@@ -27,8 +27,11 @@ import tomli_w
 DEFAULTS = {
     "start_time": "17:00", "end_time": "07:00", "daily_cap_pct": 8.0,
     "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 45, "paused": False,
-    "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "Europe/Ljubljana",
+    "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "",
+    "inbox": [],
 }
+# Defaults of the old `autorun` releases; a migrated config keeps them unless it set its own.
+LEGACY_DEFAULTS = {"timezone": "Europe/Ljubljana", "inbox": ["~/assistant"]}
 PROJECT_DEFAULTS = {
     "roadmap": "ROADMAP.md", "priority": 50, "enabled": True, "paused": False, "archived": False, "marked": True,
     "claude_args": ["--dangerously-skip-permissions"], "account": "auto",
@@ -38,19 +41,47 @@ DEFAULT_PROMPT = (
     "You are running unattended. Read AUTORUN.md if it exists, then the roadmap "
     "file {roadmap}. Do the next unchecked item only. When it is done and checks "
     "pass, tick it in the roadmap and commit locally with a short message. Never "
-    "git push. If you are blocked or need a decision from Klemen, write the "
-    "reason to .autorun/BLOCKED and stop."
+    "git push. If you are blocked or need a decision from the user, write the "
+    "reason to .perchd/BLOCKED and stop."
 )
+BLOCKED_FILES = (".perchd/BLOCKED", ".autorun/BLOCKED")
 CACHE_S = 60
 BOX = re.compile(r"^\s*[-*] \[([ xX])\]", re.M)
 
 
 def dirs():
-    """Return (config_dir, state_dir), relocated under $AUTORUN_HOME if set."""
-    home = os.environ.get("AUTORUN_HOME")
+    """Return (config_dir, state_dir), relocated under $PERCHD_HOME if set ($AUTORUN_HOME still works)."""
+    home = os.environ.get("PERCHD_HOME") or os.environ.get("AUTORUN_HOME")
     if home:
         return Path(home) / "config", Path(home) / "state"
-    return Path.home() / ".config/autorun", Path.home() / ".local/state/autorun"
+    return Path.home() / ".config/perchd", Path.home() / ".local/state/perchd"
+
+
+def migrate_home():
+    """Move ~/.config/autorun and ~/.local/state/autorun to their perchd places, once.
+
+    Each old folder is left with a one-line README that points to the new one.
+    A moved config.toml gets the old defaults it relied on (time zone, inbox)
+    written into it. Returns ["OLD -> NEW", ...] for what moved.
+    """
+    if os.environ.get("PERCHD_HOME") or os.environ.get("AUTORUN_HOME"):
+        return []
+    moved = []
+    for old, new in zip((Path.home() / ".config/autorun", Path.home() / ".local/state/autorun"), dirs()):
+        if not old.is_dir() or new.exists() or (old / "README").exists():
+            continue
+        new.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old), str(new))
+        old.mkdir()
+        (old / "README").write_text(f"autorun is now perchd: this folder moved to {new}\n")
+        moved.append(f"{old} -> {new}")
+        cfg_file = new / "config.toml"
+        if cfg_file.exists():
+            raw = tomllib.loads(cfg_file.read_text())
+            keep = {k: v for k, v in LEGACY_DEFAULTS.items() if k not in raw}
+            if keep:
+                cfg_file.write_text(tomli_w.dumps({**keep, **raw}))
+    return moved
 
 
 def state(*parts):
@@ -76,10 +107,23 @@ def zone(cfg=None):
     """The time zone of all days and clock times (config `timezone`), never the machine's own."""
     global _zone
     if cfg is not None:
-        return ZoneInfo(cfg.get("timezone") or DEFAULTS["timezone"])
+        return ZoneInfo(cfg.get("timezone") or local_zone())
     if _zone is None:
         _zone = zone(load_config())
     return _zone
+
+
+def local_zone():
+    """This machine's IANA zone name (TZ, /etc/timezone or the /etc/localtime link), else UTC."""
+    tz = os.environ.get("TZ", "").lstrip(":")
+    if tz and "/" in tz:
+        return tz
+    try:
+        return Path("/etc/timezone").read_text().strip() or "UTC"
+    except OSError:
+        pass
+    link = os.path.realpath("/etc/localtime")
+    return link.split("zoneinfo/", 1)[1] if "zoneinfo/" in link else "UTC"
 
 
 def now(cfg=None):
@@ -255,9 +299,12 @@ def progress(proj):
 
 
 def blocked(proj):
-    """Return the text of .autorun/BLOCKED, or None."""
-    p = Path(proj["path"]) / ".autorun/BLOCKED"
-    return (p.read_text().strip() or "blocked") if p.exists() else None
+    """Return the text of .perchd/BLOCKED (or the old .autorun/BLOCKED), or None."""
+    for f in BLOCKED_FILES:
+        p = Path(proj["path"]) / f
+        if p.exists():
+            return p.read_text().strip() or "blocked"
+    return None
 
 
 def runs(project=None, day=None):
@@ -449,7 +496,7 @@ def run_project(cfg, acc, name):
         (shim / "claude").unlink(missing_ok=True)
         (shim / "claude").symlink_to(Path(shutil.which(cfg["claude_cmd"]) or cfg["claude_cmd"]).resolve())
         env["PATH"] = f"{shim}:{env['PATH']}"
-    prompt = p.get("prompt", DEFAULT_PROMPT).format(roadmap=p["roadmap"])
+    prompt = (p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).format(roadmap=p["roadmap"])
     cmd = ["nice", "-n", "10", "timeout", f"{cfg['max_minutes']}m", cfg["cswap_cmd"], "run",
            num, "--", "-p", prompt, "--output-format", "json", *p["claude_args"]]
     log = state("logs", name, start.strftime("%Y%m%dT%H%M%S") + ".json")
@@ -512,7 +559,7 @@ def status(host=None):
                          "state": st, "blocked": blocked(p), "done": done, "total": total,
                          "runs_today": len(rt), "last_run": last})
     _, proj, why = decide(cfg, accs, t)
-    timer = Path.home() / ".config/systemd/user/timers.target.wants/autorun.timer"
+    timer = Path.home() / ".config/systemd/user/timers.target.wants/perchd.timer"
     return {"host": host or cfg.get("host_name") or "local", "now": t.isoformat(timespec="seconds"), "timer": timer.exists(),
             "config": {k: v for k, v in cfg.items() if k != "projects"},
             "window": {"inside": window(cfg, t)[0], "opens_in_min": window(cfg, t)[1]},

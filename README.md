@@ -1,25 +1,35 @@
-# autorun
+# perchd
 
-autorun runs unattended Claude Code sessions on several projects and keeps the
-use of each subscription account under a daily cap. It uses
-cswap (claude-swap) for the accounts. Each server runs
-one autorun agent from a systemd timer. The laptop runs the hub (`autorun tui`): it
-shows the project folders on every machine, their live and past Claude sessions,
-and opens them in hc-tui (or attaches through hc, the herdr-core CLI).
+perchd shows your Claude Code projects and sessions on several machines and
+runs unattended sessions under a daily usage cap. The laptop runs the hub
+(`perchd tui`): it shows the project folders on every machine, their live and
+past Claude sessions, and opens them in hc-tui (or attaches through hc, the
+herdr-core CLI). Its autorun feature runs unattended Claude Code sessions on
+marked projects from a systemd timer on each machine and keeps the use of each
+subscription account under a daily cap. It uses cswap (claude-swap) for the
+accounts.
+
+perchd was called autorun before. The first start of perchd moves
+`~/.config/autorun` and `~/.local/state/autorun` to the perchd folders (once;
+a README in each old folder points to the new one) and prints what it moved.
+`perchd deploy HOST` does the same on HOST and replaces old `autorun.service`
+and `autorun.timer` units with `perchd.service` and `perchd.timer` in the same
+timer state. A migrated config keeps the old defaults for `timezone` and
+`inbox`.
 
 ## Install on a server
 
 From the laptop, with the host's ssh name:
 
 ```bash
-autorun deploy work           # uv build here, scp the wheel, uv tool install --force there
-autorun deploy work --timer   # the same, and `autorun install-timer` there (tick every 15 min)
+perchd deploy server1           # uv build here, scp the wheel, uv tool install --force there
+perchd deploy server1 --timer   # the same, and `perchd install-timer` there (tick every 15 min)
 ```
 
-`deploy` prints the autorun version on both ends. The host needs uv in
+`deploy` prints the perchd version on both ends and the timer state there. The host needs uv in
 `~/.local/bin` and `loginctl enable-linger $USER`, so the timer runs while you
-are logged out. By hand on the server: `uv tool install /path/to/agent-projects`,
-then `autorun install-timer`.
+are logged out. By hand on the server: `uv tool install /path/to/perchd`,
+then `perchd install-timer`.
 
 You must install and log in to cswap and claude on the server first (see
 "Accounts" below).
@@ -27,18 +37,20 @@ You must install and log in to cswap and claude on the server first (see
 Every tick samples usage. Inside the run window (default 17:00 to 07:00), each
 tick starts at most one run. A run does the next unchecked `- [ ]` item of the
 project's roadmap. When a project needs a decision from you, the session writes
-the reason to `<project>/.autorun/BLOCKED`.
+the reason to `<project>/.perchd/BLOCKED`.
 
-Config: `~/.config/autorun/config.toml`. State and logs:
-`~/.local/state/autorun/`. Set `AUTORUN_HOME` to move both, for tests.
+Config: `~/.config/perchd/config.toml` (see "Configuration" below). State
+and logs: `~/.local/state/perchd/`. Set `PERCHD_HOME` to move both, for tests
+(`AUTORUN_HOME` still works in this version).
 
-All days and clock times use one time zone on every host, config `timezone`
-(default `Europe/Ljubljana`): the run window, "today", the daily caps and the
-budget days. A server in UTC therefore keeps the same days as the laptop.
+All days and clock times use one time zone, config `timezone` (default: the
+machine's own zone): the run window, "today", the daily caps and the budget
+days. Set the same `timezone` on every host, so that a server in UTC keeps the
+same days as the laptop.
 Times in the status JSON are ISO times with their offset.
 
 A host is named by its hosts.toml / ssh name, never by `hostname` (two
-containers can print the same one): the hub runs `autorun status --as NAME`;
+containers can print the same one): the hub runs `perchd status --as NAME`;
 without `--as`, config `host_name` is used, else `local`.
 
 ## Caps
@@ -54,10 +66,10 @@ numbering). Commands accept an email or a local cswap number.
 - `daily_cap_pct` is the default cap per account and day, in % of that account's
   weekly quota.
 - To set a cap for one account on one weekday:
-  `autorun set cap you@example.com Sat 12`. To remove it: `autorun set cap you@example.com Sat default`.
+  `perchd set cap you@example.com Sat 12`. To remove it: `perchd set cap you@example.com Sat default`.
 - Every machine reads the same account-wide usage from cswap. Therefore set caps
   and window settings on all hosts. The TUI does this for you.
-- To pin a project to one account: `autorun set project myproj account you@example.com`.
+- To pin a project to one account: `perchd set project myproj account you@example.com`.
   The default is `"auto"`.
 
 ## Projects and autorun projects
@@ -71,8 +83,8 @@ terminals are grouped by folder, whatever hc-tui space they are in. The home
 screen lists:
 
 - folders with live terminals,
-- folders with interactive Claude sessions in the last 14 days (from
-  `autorun sessions --recent 14` on each host in `hosts.toml`; `claude -p`
+- folders with interactive Claude sessions in the last 14 days (hosts.toml `recent_days`) (from
+  `perchd sessions --recent 14` on each host in `hosts.toml`; `claude -p`
   runs and folders under `/tmp` are left out),
 - remembered folders seen in the last 14 days.
 
@@ -86,28 +98,31 @@ are kept.
 
 Autorun is off for every folder. `m` marks a folder for autorun: the hub adds
 an autorun project with the folder's name and path on its machine
-(`autorun add NAME PATH --autorun on --priority 50 --account auto`), and `m`
-again unmarks it (`autorun set project NAME marked false`): it never runs, but
+(`perchd add NAME PATH --autorun on --priority 50 --account auto`), and `m`
+again unmarks it (`perchd set project NAME marked false`): it never runs, but
 its settings stay, and the next `m` restores them. Each machine's `config.toml` is the
 only list of its autorun projects; the hub matches them to folders by machine
 and path. The priority and autorun columns show only for marked folders.
 
 ## Laptop: hosts.toml
 
-`~/.config/autorun/hosts.toml`:
+`~/.config/perchd/hosts.toml`:
 
 ```toml
-hosts = ["local", "server1", "server2"]   # "local" = run autorun here without SSH
-remote_cmd = "~/.local/bin/autorun"       # optional
+hosts = ["local", "server1", "server2"]   # "local" = run perchd here without SSH
+remote_cmd = "~/.local/bin/perchd"        # optional
 hc_cmd = "hc"                             # optional: the hc (herdr-core) command
 ```
 
-Start the hub with `autorun tui` in any terminal, or as an hc-tui popup (see
+The other hub settings (`projects_dir`, `recent_days`, `inbox_shown`,
+`sync_cmd`) are in the example under "Configuration".
+
+Start the hub with `perchd tui` in any terminal, or as an hc-tui popup (see
 below). It uses SSH ControlMaster, so refreshes are fast after the first
 connection. The first screen comes from a cache (`tui_cache.json`), then hc
 and each host are read in the background, in parallel. A host that does not
-answer gets one dim line under the accounts ("work2: autorun not installed —
-run autorun deploy work2", or "unreachable"). The accounts at the top are
+answer gets one dim line under the accounts ("server2: perchd not installed —
+run perchd deploy server2", or "unreachable"). The accounts at the top are
 merged over all hosts by email, so each account shows once.
 
 Live terminals come from one `hc connect` session on the laptop
@@ -115,10 +130,10 @@ Live terminals come from one `hc connect` session on the laptop
 the hc core (the one hc-tui shows) lists the terminals of all its machines. A
 live session is a terminal with an agent status. The git root of a path is
 found on the path's own machine: on this machine directly, on a remote one with
-one batched `autorun roots --json PATH...` call (cached per machine and path).
+one batched `perchd roots --json PATH...` call (cached per machine and path).
 Remembered folders that turn out to sit inside a git root are merged into it.
 A session that is live anywhere is never resumed a second time: Enter on it
-focuses its terminal. A local terminal has an address like `t7`, a remote one `work/t7`. The part
+focuses its terminal. A local terminal has an address like `t7`, a remote one `server1/t7`. The part
 before the slash is the hc machine name. Past sessions, moves and autorun of a
 folder need its machine in `hosts.toml` under the same name. A live session and its
 transcript are the same row when the terminal's `claude.session` label is the
@@ -132,8 +147,8 @@ transcript's session id.
 
 ## Past sessions and tokens
 
-`autorun sessions --json PATH` lists the last 10 Claude Code sessions of a
-directory on this machine; `autorun sessions --json` gives tokens today per
+`perchd sessions --json PATH` lists the last 10 Claude Code sessions of a
+directory on this machine; `perchd sessions --json` gives tokens today per
 project. The hub calls these on each host over SSH. The command reads the
 transcripts in `~/.claude/projects/` and in the cswap session profiles
 (`~/.local/share/claude-swap/sessions/*/projects/`) and caches the result per
@@ -223,13 +238,47 @@ question in the key bar: y yes · n (or Esc) no.
 | n | new Claude session in the folder |
 | K | end an idle live session (after y); refused while it works |
 | N | a one-line note on the session, shown dim after its title |
-| M | move the session to another folder on the same machine (see below) |
+| M | move the session to another folder, on any machine (see below) |
+| v | preview: conversation / raw terminal screen (live sessions) |
+| PgUp / PgDn | scroll the preview |
 | m, r, - / +, space, u, e, L | same as on the home screen (autorun keys need m) |
+
+The preview shows the selected session as a conversation, read from its
+transcript (`perchd transcript --json ID` on the session's machine): the last
+30 exchanges, newest at the bottom. Your prompts are blue (`❯ text`), slash
+commands show as `❯ /name args`, each reply shows its first 4 lines (a dim `…`
+when cut), and the tool calls of a turn are one dim line (`· ran 3 commands ·
+edited 2 files · read 5 files`). Hook output, meta entries and command
+wrappers are left out. Only the last 3 MB of a big transcript are read; the
+result is cached by file, size and modification time. A live session shows
+the same view (found through its `claude.session` label); `v` switches to its
+raw terminal screen.
+
+## Inbox
+
+The config key `inbox` (default `[]`, for example `["~/assistant"]`) lists folders where you
+start loose questions. The home screen shows them as an "inbox" group at the
+top, one row per session (title or first prompt, note, machine, live state,
+age), not as folder rows. Live sessions and the 8 newest past ones from the
+last 14 days are listed (hosts.toml `inbox_shown`, `recent_days`); the rest are
+folded into "+N more", and H shows them. The filter also matches titles, first prompts and
+notes.
+
+| Inbox row | |
+|---|---|
+| Enter | focus the live session, or resume the past one |
+| P | promote to a project: name (default: a slug of the title), then the folder (default `~/projects/NAME`, hosts.toml `projects_dir`), then `git init?` y/n. The hub makes the folder, moves the session there and resumes it in a new space named after the folder |
+| > | move the session to the suggested project (after y) |
+| N, M, K | note, move, end, as on the project screen |
+
+The suggestion (dim `→ name?` on the row) is the git root outside the inbox
+that holds most of the session's work: file paths of Read, Edit and Write
+calls and `cd` targets of Bash calls. It needs at least 3 hits and a majority.
 
 Notes are stored in `hub.json`, keyed by the Claude session id.
 
-`M` opens a list of the machine's folders (type to filter, or type a path that
-starts with `/` or `~`; ↑ / ↓ choose, or Tab to the list for j / k / l / h). After y, the hub runs `autorun move-session ID TARGET
+`M` opens a list of the folders on all machines (type to filter, or type a
+path that starts with `/` or `~`, or `MACHINE:/path`; ↑ / ↓ choose, or Tab to the list for j / k / l / h). After y, the hub runs `perchd move-session ID TARGET
 --from FOLDER` on the folder's host (over SSH for another machine). The command:
 
 1. copies `ID.jsonl` and its `ID/` folder (subagents, tool results) to
@@ -237,6 +286,16 @@ starts with `/` or `~`; ↑ / ↓ choose, or Tab to the list for j / k / l / h).
 2. moves them to the directory Claude Code uses for TARGET, in the same place
    (`~/.claude/projects/` or the same cswap profile),
 3. changes every `cwd` field at or below FOLDER to the same place below TARGET.
+
+For a folder on another machine the hub runs `perchd export-session ID`
+on the source, `perchd import-session TARGET` on the target (the transcript
+and its folder go to `~/.claude/projects/` there, `cwd` fields rewritten),
+then `perchd retire-session ID` on the source, which moves the source files
+to `state/moved-backups/`. A transcript from a cswap profile goes to the
+default `~/.claude` on the target; the hub says so. When TARGET does not exist
+there, the hub offers to show a command that copies the folder there first
+(hosts.toml `sync_cmd`, default `rsync -a {path}/ {host}:{target}/`); it only
+prints it.
 
 Claude Code keeps no session index: `claude --resume ID` looks for `ID.jsonl`
 in the directory of the current folder and then in all project directories,
@@ -246,7 +305,7 @@ refuses while the session works.
 
 ### As an hc-tui popup
 
-`autorun tui --popup` is for an hc-tui popup key. q closes the hub from any
+`perchd tui --popup` is for an hc-tui popup key. q closes the hub from any
 screen (in a text field press Esc first), Esc only cancels, Backspace (or h,
 ←) goes back one screen, and a successful Enter closes the hub, so hc-tui shows the
 session at once. Quitting kills the hub's hc and SSH calls and does not wait
@@ -256,14 +315,14 @@ for them. Add to `~/.config/herdr/config.toml`:
 [[keys.command]]
 key = "prefix+a"
 type = "popup"
-command = "autorun tui --popup"
-description = "autorun hub"
+command = "perchd tui --popup"
+description = "perchd hub"
 machine = "local"
 width = "90%"
 height = "90%"
 ```
 
-To remove an autorun project by hand: `autorun remove NAME` on its machine.
+To remove an autorun project by hand: `perchd remove NAME` on its machine.
 
 On the budget screen, j / k (↓ / ↑) select a day, - and + (or =) change its cap by 1 %, and
 Tab moves to the next account. On the accounts screen, `n` sets an alias, `x`
@@ -272,7 +331,7 @@ accounts to another host.
 
 ## Accounts
 
-To add an account, the accounts screen (`+`) or `autorun add-account` runs
+To add an account, the accounts screen (`+`) or `perchd add-account` runs
 `claude auth login`, then `cswap add`. You log in to the new account in the
 terminal; on a server this goes through `ssh -t`.
 
@@ -286,3 +345,88 @@ the target are kept.
 
 hc writes (focus, new terminals, kills), run and attach calls, with their
 answers, are logged to `hc.log` in the state dir.
+
+## Configuration
+
+Every key is optional. `perchd config --example` prints this example; the
+values shown are the defaults unless marked "example".
+
+```toml
+# ~/.config/perchd/config.toml: one per machine (laptop and every server).
+# Every key is optional; the values shown are the defaults unless marked "example".
+
+# Time zone of the run window, "today" and the budget days. Default: this
+# machine's zone. Servers often run in UTC, so set the same zone on every host.
+# timezone = "Europe/Berlin"                    # example
+
+# host_name = "server1"                         # example: name in run records
+
+# Run window for unattended runs (clock times in `timezone`; may cross midnight).
+# start_time = "17:00"
+# end_time = "07:00"
+# paused = false                                # true: no unattended runs on this machine
+
+# Usage limits of each subscription account, in % of its weekly (7-day) limit.
+# daily_cap_pct = 8.0                           # per account and day
+# max_5h_pct = 80.0                             # skip while the 5-hour window is above this
+# max_7d_pct = 95.0                             # skip while the 7-day window is above this
+# max_minutes = 45                              # one run is stopped after this
+
+# Per-account, per-day caps (account = email as cswap shows it).
+# [caps."alice@example.com"]                    # example
+# Mon = 10.0
+# Sat = 4.0
+
+# Commands perchd calls.
+# claude_cmd = "claude"
+# cswap_cmd = "cswap"
+
+# Folders where you start loose questions; the hub lists their sessions as an inbox.
+# inbox = []
+# inbox = ["~/assistant"]                       # example
+
+# Prompt of an unattended run; {roadmap} is the project's roadmap file.
+# prompt = "Read {roadmap} and do the next unchecked item. ... write the reason to .perchd/BLOCKED and stop."
+
+# A project marked for autorun (the hub's `m` key or `perchd add` writes these).
+# [projects.myproject]                          # example
+# path = "/home/user/projects/myproject"
+# roadmap = "ROADMAP.md"
+# priority = 50                                 # higher runs first
+# account = "auto"                              # or an email: always this account
+# enabled = true
+# paused = false
+# archived = false
+# marked = true                                 # false: autorun off, settings kept
+# claude_args = ["--dangerously-skip-permissions"]
+# prompt = "..."                                # overrides the global prompt
+```
+
+```toml
+# ~/.config/perchd/hosts.toml: the hub's own settings (only on the machine that runs `perchd tui`).
+
+# Machines the hub reads, in this order (keys 1-9). "local" is this machine;
+# other names are ssh host names and must match the hc machine names.
+# hosts = ["local"]
+# hosts = ["local", "server1", "server2"]       # example
+
+# remote_cmd = "~/.local/bin/perchd"            # perchd on the other machines
+# hc_cmd = "hc"                                 # the herdr-core CLI
+
+# projects_dir = "~/projects"                   # default parent folder when an inbox session becomes a project
+# recent_days = 14                              # closed folders and inbox sessions older than this are folded
+# inbox_shown = 8                               # past inbox sessions listed before "+N more"
+
+# Shown when a session moves to a folder that does not exist on the other machine.
+# {path}: source folder, {source}: its machine, {host}: target machine, {target}: target folder.
+# sync_cmd = "rsync -a {path}/ {host}:{target}/"
+```
+
+## Agent skill
+
+`perchd skill install` writes the agent skill `SKILL.md` to
+`~/.claude/skills/perchd/` (`--path DIR` for another folder). It tells Claude
+Code agents what perchd is, every CLI command with its `--json` output, how
+to set up a new machine, and the rules: check that a session is not live
+before resuming it, change caps or unmark projects only when asked, never
+`cswap switch`, and use `--json` instead of the TUI.

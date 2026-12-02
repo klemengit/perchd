@@ -1,4 +1,4 @@
-"""autorun hub: project folders on every machine, their live and past Claude sessions, and autorun.
+"""perchd hub: project folders on every machine, their live and past Claude sessions, and autorun.
 
 A project is a folder on one machine: the git root of a terminal's cwd, or the
 cwd itself. Live terminals are grouped by folder whatever hc-tui space they
@@ -14,7 +14,7 @@ space named after the folder. Without hc-tui, the hub attaches in place. `--popu
 Enter closes the hub. q closes it from any screen (except while typing in a text field), Esc only cancels,
 and h / ← / Backspace go back.
 
-Data comes from `autorun status/sessions` on each host (ssh or local) and from
+Data comes from `perchd status/sessions` on each host (ssh or local) and from
 hc on this machine; everything runs in async subprocesses after the first
 paint, which comes from the cache of the previous run.
 """
@@ -36,19 +36,23 @@ from textual.containers import VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Input, Static
 
-from autorun import backend as hc
-from autorun import core, sessions
-from autorun.theme import THEME
-from autorun.ui import (AMBER, BLUE, CYAN, DIM, FG, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
-                        InputScreen, KeyBar, LogScreen, ago, bar, crumb, live_text, tokens)
+from perchd import backend as hc
+from perchd import core, sessions
+from perchd.theme import THEME
+from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
+                        InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, live_text, tokens)
+
+
+HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
+                "projects_dir": "~/projects", "recent_days": 14, "inbox_shown": 8,
+                "sync_cmd": "rsync -a {path}/ {host}:{target}/"}
 
 
 def load_hosts():
-    """hosts.toml: hosts, remote autorun command and hc command."""
+    """hosts.toml, the hub's own settings: hosts, remote perchd command, hc command and view settings."""
     p = core.dirs()[0] / "hosts.toml"
     cfg = tomllib.loads(p.read_text()) if p.exists() else {}
-    return {"hosts": cfg.get("hosts", ["local"]), "remote_cmd": cfg.get("remote_cmd", "~/.local/bin/autorun"),
-            "hc_cmd": cfg.get("hc_cmd", "hc")}
+    return {**HUB_DEFAULTS, **cfg}
 
 
 def plain(md):
@@ -58,6 +62,12 @@ def plain(md):
     md = re.sub(r"^#{1,6}\s+", "", md, flags=re.M)
     md = re.sub(r"(\*\*|__)(.+?)\1", r"\2", md)
     return md.replace("`", "")
+
+
+def slug(text, n=40):
+    """'Omarchy agent accounts widget' -> 'omarchy-agent-accounts-widget' (a folder name)."""
+    import re
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")[:n].rstrip("-") or "project"
 
 
 def now_iso():
@@ -144,6 +154,7 @@ class Overview(Static):
 class HomeScreen(Screen):
     """Project folders on all machines, waiting-for-you first; recent closed ones dimmed below."""
 
+
     BINDINGS = [
         Binding("enter", "open", "open", priority=True), Binding("slash", "filter", "filter", key_display="/"),
         Binding("m", "app.mark", "mark"), Binding("x", "forget", "forget"), Binding("H", "hidden", "hidden"),
@@ -158,6 +169,8 @@ class HomeScreen(Screen):
         Binding("p", "app.pause_all", "pause all", show=False),
         Binding("R", "app.refresh", "refresh", show=False), Binding("escape", "escape", show=False),
         *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
+        Binding("N", "note", show=False), Binding("P", "promote", show=False), Binding("M", "move", show=False),
+        Binding("greater_than_sign", "suggest", show=False), Binding("K", "kill", show=False),
     ]
 
     @property
@@ -165,7 +178,15 @@ class HomeScreen(Screen):
         """Only the keys that apply to the cursor row and the current view."""
         sp = self.space()
         _, p = self.app.marked(sp) if sp else (None, None)
-        k = [("j k", "move"), ("l ⏎", "open")] if sp else []
+        ib = self.inbox_cur()
+        k = [("j k", "move"), ("l ⏎", "open")] if sp or ib else []
+        if ib:
+            k += [("N", "note"), ("P", "promote to project")]
+            if ib.get("suggest"):
+                k.append((">", f"move to {folder_name(ib['suggest'])}"))
+            k.append(("M", "move"))
+            if ib["live"] and ib["live"]["state"] == "idle":
+                k.append(("K", "kill"))
         k += [("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
         if len(self.app.hosts) > 1:
             k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
@@ -229,7 +250,7 @@ class HomeScreen(Screen):
         app = self.app
         n_on = sum(1 for h in app.hosts if app.data[h]["ok"])
         upd = f"updated {int(time.time() - app.updated)}s ago" if app.updated else "loading"
-        self.query_one("#crumb", Static).update(crumb("projects", right=f"{n_on}/{len(app.hosts)} autorun hosts · {upd}"))
+        self.query_one("#crumb", Static).update(crumb("projects", right=f"{n_on}/{len(app.hosts)} machines online · {upd}"))
         self.query_one(Overview).refresh(layout=True)
         t = self.query_one(DataTable)
         cols = self.columns(self.size.width)
@@ -248,7 +269,56 @@ class HomeScreen(Screen):
         if self.machine and not at:
             machines = [self.machine]
         hidden = 0
+        self.irows = {}
+        ib, older = [], 0
+        cutoff = time.time() - app.RECENT_DAYS * 86400
+        for r in app.inbox_rows():
+            if machines is not None and r["host"] not in machines:
+                continue
+            if self.only_closed and r["live"]:
+                continue
+            if q and not any(q in (x or "").lower() for x in (r["title"], r["prompt"], r["note"])):
+                continue
+            if not r["live"] and _ts(r["seen"]) < cutoff and not self.show_all:
+                older += 1
+                continue
+            ib.append(r)
+        if not (self.show_all or q):  # keep the projects in view: live sessions plus the newest few past ones
+            past = [r for r in ib if not r["live"]]
+            extra = past[app.inbox_shown:]  # hosts.toml `inbox_shown`
+            ib = [r for r in ib if r not in extra]
+            older += len(extra)
+        hidden += older
+        if ib or older:
+            folders_ = sorted({r["inbox"] for r in ib})
+            t.add_row(Text("inbox", f"bold {MAGENTA}"), Text(" · ".join(short_path(x, 40) for x in folders_)
+                                                            or "", DIM), *[""] * (len(cols) - 2))
+            self.rows.append("hdr:inbox")
+            for r in ib:
+                lv = r["live"]
+                path = Text()
+                if r["note"]:
+                    path.append(r["note"] + "  ", AMBER)
+                if r.get("suggest"):
+                    path.append(f"→ {folder_name(r['suggest'])}?  ", TEAL)
+                if r["title"] and r["prompt"]:
+                    path.append(r["prompt"], DIM)
+                path.truncate(cols[1][2], overflow="ellipsis")
+                t.add_row(Text(r["title"] or r["prompt"] or r["sid"][:8], FG if lv else FG_DARK, overflow="ellipsis",
+                               no_wrap=True),
+                          path, Text(r["machine"] or "local", CYAN if lv else DIM),
+                          live_text([lv]) if lv else Text("closed", DIM),
+                          Text("now" if lv else ago(r["seen"]), DIM), "", "", "")
+                self.rows.append(r["key"])
+                self.irows[r["key"]] = r
+            if older:
+                t.add_row(Text(f"+{older} more", DIM), Text("H shows them", DIM), *[""] * (len(cols) - 2))
+                self.rows.append("hdr:older")
+            t.add_row(Text("projects", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
+            self.rows.append("hdr:projects")
         for sp in app.folder_rows():
+            if app.in_inbox(sp):
+                continue
             if not sp["visible"] and not self.show_all:
                 hidden += 1
                 continue
@@ -276,6 +346,11 @@ class HomeScreen(Screen):
             self.rows.append(sp["key"])
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
+        elif self.rows and self.rows[t.cursor_row if 0 <= t.cursor_row < len(self.rows) else 0].startswith("hdr:"):
+            first = next((i for i, k in enumerate(self.rows) if not k.startswith("hdr:")), 0)
+            t.move_cursor(row=first)
+        if self.rows and all(k.startswith("hdr:") for k in self.rows[:t.cursor_row]):
+            t.scroll_to(y=0, animate=False)  # keep the inbox heading above the first row in view
         self.hidden = hidden
         extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
             (["closed only"] if self.only_closed else [])
@@ -292,9 +367,71 @@ class HomeScreen(Screen):
         t = self.query_one(DataTable)
         return self.app.mem["folders"].get(self.rows[t.cursor_row]) if 0 <= t.cursor_row < len(self.rows) else None
 
-    def action_cursor(self, d):
+    irows: dict = {}
+
+    def inbox_cur(self):
+        """The inbox session under the cursor (see AutorunApp.inbox_rows), or None."""
         t = self.query_one(DataTable)
-        t.action_cursor_down() if d > 0 else t.action_cursor_up()
+        return self.irows.get(self.rows[t.cursor_row]) if 0 <= t.cursor_row < len(self.rows) else None
+
+    def action_note(self):
+        r = self.inbox_cur()
+        if r:
+            self.app.edit_note(r["sid"], self.refresh_view)
+
+    def action_move(self):
+        r = self.inbox_cur()
+        if r:
+            self.app.move_flow(r["folder_key"], r["live"], r["s"])
+
+    def action_kill(self):
+        r = self.inbox_cur()
+        if not r or not r["live"]:
+            return
+        a = r["live"]
+        if a["state"] != "idle":
+            return self.app.notify(f"{a['target']} is {a['state']}; wait until it is idle", severity="warning")
+        self.app.ask(f"kill {a['target']} ({r['title'] or r['sid'][:8]})?", lambda: self.app.kill(a["target"]))
+
+    def action_suggest(self):
+        r = self.inbox_cur()
+        if not r or not r.get("suggest"):
+            return
+        if r["live"] and r["live"]["state"] != "idle":
+            return self.app.notify(f"{r['live']['target']} is {r['live']['state']}; it moves only when idle",
+                                   severity="warning")
+        self.app.confirm_move(r["folder_key"], r["sid"], r["machine"], r["suggest"], r["live"], r["s"])
+
+    def action_promote(self):
+        """P: make an inbox session a project: name, path, git init?, then move it there and resume it."""
+        r = self.inbox_cur()
+        if not r:
+            return
+        if r["live"] and r["live"]["state"] != "idle":
+            return self.app.notify(f"{r['live']['target']} is {r['live']['state']}; it moves only when idle",
+                                   severity="warning")
+        app = self.app
+
+        def go(path, git):
+            app.move_session(r["folder_key"], r["sid"], path, r["live"], r["s"], mkdir=True, git_init=git, resume=True)
+
+        def got_path(path):
+            if path:
+                app.ask(f"git init {path}?", lambda: go(path, True), lambda: go(path, False))
+
+        def got_name(name):
+            if name:
+                app.prompt(f"path on {r['machine'] or 'local'}: ", f"{app.projects_dir.rstrip('/')}/{name}", got_path)
+        app.prompt("promote to project · name: ", slug(r["title"] or r["prompt"] or r["sid"][:8]), got_name)
+
+    def action_cursor(self, d):
+        """j/k: next or previous row, skipping the section headings."""
+        t = self.query_one(DataTable)
+        i = t.cursor_row + d
+        while 0 <= i < len(self.rows) and self.rows[i].startswith("hdr:"):
+            i += d
+        if 0 <= i < len(self.rows):
+            t.move_cursor(row=i)
 
     def action_hidden(self):
         if not (self.hidden or self.show_all):
@@ -324,12 +461,20 @@ class HomeScreen(Screen):
         sp = self.space()
         return self.app.marked(sp) if sp else (None, None)
 
+    def check_action(self, action, parameters):
+        """Enter in an inline prompt submits the prompt, it does not open the row."""
+        return not (action in ("open", "jump") and isinstance(getattr(self.app.focused, "parent", None), InlinePrompt))
+
     def action_open(self):
         if self.query_one("#filter").has_focus:
             return self.query_one(DataTable).focus()
         sp = self.space()
         if sp:
-            self.app.push_screen(ProjectScreen(sp["key"]))
+            return self.app.push_screen(ProjectScreen(sp["key"]))
+        r = self.inbox_cur()
+        if r:
+            self.app.jump(r["folder_key"], r["live"], None if r["live"] else self.app.session_argv(
+                r["folder_key"], {"id": r["sid"], "profile_account": (r["s"] or {}).get("profile_account")}))
 
     def action_filter(self):
         f = self.query_one("#filter", Input)
@@ -337,8 +482,9 @@ class HomeScreen(Screen):
         f.focus()
 
     def on_input_changed(self, ev: Input.Changed):
-        self.query_text = ev.value.strip()
-        self.refresh_view()
+        if ev.input.id == "filter":
+            self.query_text = ev.value.strip()
+            self.refresh_view()
 
     def action_escape(self):
         if self.query_text or self.query_one("#filter").display:
@@ -375,7 +521,10 @@ class ProjectScreen(Screen):
         Binding("space", "app.toggle_project", "pause"), Binding("u", "app.unblock", "unblock"),
         Binding("e", "app.project_form", "edit"), Binding("L", "app.show_log", "last run"),
         Binding("A", "app.cycle_account", "account", show=False), Binding("R", "reload", "refresh", show=False),
+        Binding("v", "raw", "raw screen", show=False),
+        Binding("pageup", "page(-1)", show=False, priority=True), Binding("pagedown", "page(1)", show=False, priority=True),
     ]
+    raw = False  # v: live sessions show the terminal screen instead of the conversation
 
     @property
     def KEYS(self):
@@ -387,7 +536,11 @@ class ProjectScreen(Screen):
         if r and "live" in r and r["live"]["state"] == "idle":
             k.append(("K", "kill"))
         if r:
-            k += [("N", "note"), ("M", "move to folder")]
+            k += [("N", "note"), ("M", "move")]
+        if r and "live" in r:
+            k.append(("v", "conversation" if self.raw else "screen"))
+        if r:
+            k.append(("PgUp PgDn", "scroll"))
         k.append(("m", "unmark" if p else "mark for autorun"))
         if p:
             k += [("r", "autorun now"), ("- +", "prio"), ("spc", "pause")]
@@ -571,36 +724,46 @@ class ProjectScreen(Screen):
         if not r:
             pv.border_title = "preview"
             return box.update(Text("select a session", DIM))
-        if r["key"] in self.previews:
-            box.update(self.previews[r["key"]])
+        raw = "live" in r and (self.raw or not r["live"].get("session_id"))
+        key = (r["key"], raw)
+        if key in self.previews:
+            box.update(self.previews[key])
             self.call_after_refresh(pv.scroll_end, animate=False)
         else:
             box.update(Text("loading...", DIM))
-        pv.border_title = ("live: last 20 lines" if "live" in r else
-                           f"transcript {r['past']['id'][:8]}  ·  {tokens(r['past']['tokens'])} tokens, "
-                           f"{tokens(r['past']['cache_read'])} cache reads, {r['past']['messages']} replies")
-        self.fetch_preview(r)
+        if "live" in r:
+            pv.border_title = ("live: terminal screen" if raw else "live: conversation") + \
+                (f"  ·  v {'conversation' if raw else 'screen'}" if r["live"].get("session_id") else "")
+        else:
+            pv.border_title = (f"transcript {r['past']['id'][:8]}  ·  {tokens(r['past']['tokens'])} tokens, "
+                               f"{tokens(r['past']['cache_read'])} cache reads, {r['past']['messages']} replies")
+        self.fetch_preview(r, raw)
+
+    def action_raw(self):
+        r = self.selected()
+        if r and "live" in r and r["live"].get("session_id"):
+            self.raw = not self.raw
+            self.show_preview()
+            self.query_one(KeyBar).refresh(layout=True)
+
+    def action_page(self, d):
+        pv = self.query_one("#preview")
+        pv.scroll_page_down(animate=False) if d > 0 else pv.scroll_page_up(animate=False)
 
     @work(exclusive=True, group="preview")
-    async def fetch_preview(self, r):
+    async def fetch_preview(self, r, raw):
         await asyncio.sleep(0.15)  # debounce cursor movement
         try:
-            if "live" in r:
+            if raw:
                 text = await self.app.backend.read(r["live"]["target"], 20)
                 out = Text(text.rstrip() or "(empty)")
             else:
-                ok, raw = await self.app.call(host_of(self.sp["machine"]), "sessions", "--json", "--preview",
-                                              r["past"]["file"], timeout=30)
-                out = Text()
-                for role, msg in (json.loads(raw) if ok else []):
-                    out.append("you  " if role == "user" else "claude  ", f"bold {AMBER if role == 'user' else CYAN}")
-                    m = plain(msg.strip())
-                    out.append(("..." + m[-2000:] if len(m) > 2000 else m) + "\n\n", FG)
-                if not ok:
-                    out = Text(raw.strip()[-300:], RED)
+                ref = r["live"]["session_id"] if "live" in r else r["past"]["file"]
+                res, err = await self.app.conversation(self.sp["machine"], ref)
+                out = conv_text(res["items"], plain) if res else Text(err[-300:], RED)
         except hc.BackendError as e:
             out = Text(str(e), RED)
-        self.previews[r["key"]] = out
+        self.previews[(r["key"], raw)] = out
         if self.selected() is r:
             self.query_one("#previewtext", Static).update(out)
             self.call_after_refresh(self.query_one("#preview").scroll_end, animate=False)
@@ -611,23 +774,11 @@ class ProjectScreen(Screen):
         return (self.app.acc_label(e) if e else f"#{number}" if number else "-")[:4]
 
     def command(self, resume=None):
-        """argv that starts (or resumes) claude for this folder.
+        return self.app.session_argv(self.key, resume)
 
-        A transcript stored in a cswap profile is resumed under that account;
-        otherwise the autorun project's account when the folder is marked, or
-        plain claude. `--share-history` makes the profile use
-        ~/.claude/projects, so a session is found whichever account wrote it.
-        """
-        h, p = self.current()
-        acc = (resume or {}).get("profile_account")  # a cswap profile number on the folder's machine
-        if not acc and p and str(p.get("account")) != "auto":
-            acc = self.app.acc_number(h, str(p["account"]))  # the pinned email -> this machine's number
-            if acc is None:
-                self.app.notify(f"account {p['account']} is not on {h}; starting plain claude", severity="warning")
-        args = ["--resume", resume["id"]] if resume else []
-        if acc:
-            return ["cswap", "run", acc, "--share-history", *(["--", *args] if args else [])]
-        return ["claude", *args]
+    def check_action(self, action, parameters):
+        """Enter in an inline prompt submits the prompt, it does not open the row."""
+        return not (action in ("open", "jump") and isinstance(getattr(self.app.focused, "parent", None), InlinePrompt))
 
     def action_jump(self):
         r = self.selected()
@@ -649,51 +800,15 @@ class ProjectScreen(Screen):
 
     def action_note(self):
         r = self.selected()
-        if not r:
-            return
-        sid = (r or {}).get("live", {}).get("session_id") if r and "live" in r else (r or {}).get("past", {}).get("id")
-        if not sid:
-            return self.app.notify("this session has no Claude session id yet", severity="warning")
-        notes = self.app.mem["notes"]
-
-        def done(text):
-            if text is None:
-                return
-            if text:
-                notes[sid] = text
-            else:
-                notes.pop(sid, None)
-            self.app.save_mem()
-            self.refresh_view()
-        self.app.push_screen(InputScreen("Note", "one line, shown after the title (empty removes it)",
-                                         notes.get(sid, "")), done)
+        if r:
+            sid = r["live"].get("session_id") if "live" in r else r["past"]["id"]
+            self.app.edit_note(sid, self.refresh_view)
 
     def action_move(self):
-        """M: move the selected session to another project folder on the same machine."""
+        """M: move the selected session to another project folder, on this or another machine."""
         r = self.selected()
-        if not r:
-            return
-        live = r.get("live")
-        sid = live.get("session_id") if live else r["past"]["id"]
-        if not sid:
-            return self.app.notify("this session has no Claude session id yet", severity="warning")
-        if live and live["state"] != "idle":
-            return self.app.notify(f"{live['target']} is {live['state']}; a live session moves only when idle",
-                                   severity="warning")
-        sp = self.sp
-        others = [f for f in self.app.mem["folders"].values()
-                  if f["machine"] == sp["machine"] and f["key"] != self.key]
-        resume = {"id": sid, "profile_account": (r.get("past") or {}).get("profile_account")}
-
-        def picked(target):
-            if not target:
-                return
-            name = folder_name(target)
-            what = (f"end {live['target']}, move its session to {name} and resume it there?" if live
-                    else f"move session {sid[:8]} to {name}?")
-            self.app.ask(what, lambda: self.app.move_session(
-                self.key, sid, target, live, lambda acc: self.command({**resume, "profile_account": acc})))
-        self.app.push_screen(FolderPicker(others, sp["machine"]), picked)
+        if r:
+            self.app.move_flow(self.key, r.get("live"), r.get("past"))
 
 
 class FolderPicker(ModalScreen):
@@ -707,20 +822,21 @@ class FolderPicker(ModalScreen):
 
     def __init__(self, folders, machine):
         super().__init__()
-        self.folders = sorted(folders, key=lambda f: f["name"].lower())
+        self.folders = sorted(folders, key=lambda f: ((f["machine"] or "") != (machine or ""), f["name"].lower()))
         self.machine = machine
 
     def compose(self) -> ComposeResult:
         from textual.containers import Vertical
         from textual.widgets import OptionList
         with Vertical(classes="dialog", id="picker"):
-            yield Static(Text("type to filter, or a path (/... or ~/...); ↑↓ choose, Enter moves; "
-                              "Tab to the list for j k l h", DIM))
+            yield Static(Text("type to filter (name, path or machine), or a path (/... or ~/..., "
+                              "machine:/... for another machine); ↑↓ choose, Enter moves; Tab to the list for j k l h",
+                              DIM))
             yield Input(placeholder="folder", id="pick")
             yield OptionList(id="choices")
 
     def on_mount(self):
-        self.query_one("#picker").border_title = f"Move session to (on {self.machine or 'local'})"
+        self.query_one("#picker").border_title = f"Move session (from {self.machine or 'local'}) to"
         self.fill("")
         self.query_one(Input).focus()
 
@@ -729,9 +845,11 @@ class FolderPicker(ModalScreen):
         ol = self.query_one(OptionList)
         ol.clear_options()
         q = q.lower()
-        self.shown = [f for f in self.folders if not q or q in f["name"].lower() or q in f["path"].lower()]
+        self.shown = [f for f in self.folders if not q or q in f["name"].lower() or q in f["path"].lower()
+                      or q in (f["machine"] or "local").lower()]
         for f in self.shown:
-            ol.add_option(Text(f["name"], f"bold {FG}").append(f"  {short_path(f['path'], 60)}", DIM))
+            ol.add_option(Text(f["name"], f"bold {FG}").append(f"  {f['machine'] or 'local'}", CYAN)
+                          .append(f"  {short_path(f['path'], 60)}", DIM))
         if self.shown:
             ol.highlighted = 0
 
@@ -749,20 +867,23 @@ class FolderPicker(ModalScreen):
     def on_input_submitted(self, ev: Input.Submitted):
         from textual.widgets import OptionList
         v = ev.value.strip()
-        if v.startswith(("/", "~")):
-            return self.dismiss(v.rstrip("/") or "/")
+        m, _, path = v.partition(":") if ":" in v and not v.startswith(("/", "~")) else (None, "", v)
+        if path.startswith(("/", "~")):
+            m = None if m in (None, "", "local") else m
+            self.dismiss({"machine": m if m is not None else self.machine, "path": path.rstrip("/") or "/"})
+            return
         i = self.query_one(OptionList).highlighted
         if self.shown and i is not None:
-            self.dismiss(self.shown[i]["path"])
+            self.dismiss(self.shown[i])
 
     def action_pick(self):
         from textual.widgets import OptionList
         i = self.query_one(OptionList).highlighted
         if self.shown and i is not None:
-            self.dismiss(self.shown[i]["path"])
+            self.dismiss(self.shown[i])
 
     def on_option_list_option_selected(self, ev):
-        self.dismiss(self.shown[ev.option_index]["path"])
+        self.dismiss(self.shown[ev.option_index])
 
     def action_cancel(self):
         self.dismiss(None)
@@ -770,14 +891,15 @@ class FolderPicker(ModalScreen):
 
 # ---------------------------------------------------------------- app
 class AutorunApp(App):
-    """The autorun hub."""
+    """The perchd hub."""
 
-    TITLE = "autorun"
+    TITLE = "perchd"
     ENABLE_COMMAND_PALETTE = False
-    SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-autorun-%r@%h:%p",
+    SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-perchd-%r@%h:%p",
                 "-o", "ControlPersist=10m", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
     BINDINGS = [Binding("y", "answer(True)", show=False, priority=True),
-                Binding("n,escape", "answer(False)", show=False, priority=True),
+                Binding("n", "answer(False)", show=False, priority=True),
+                Binding("escape", "answer(None)", show=False, priority=True),
                 Binding("q", "close", show=False, priority=True), Binding("backspace", "back", show=False)]
     asking = None  # (question, on_yes) while an inline y/n prompt shows in the key bar
     CSS = """
@@ -823,6 +945,7 @@ class AutorunApp(App):
     .span { column-span: 2; }
     Input { background: $tn-bg-highlight; border: tall $tn-bg-highlight; color: $tn-fg; }
     Input:focus { border: tall $tn-blue; }
+    InlinePrompt Input, InlinePrompt Input:focus { border: none; height: 1; padding: 0 1; background: $tn-bg-highlight; }
     #filter { margin: 0 1; }
     Toast { background: $tn-bg-highlight; color: $tn-fg; padding: 0 1; }
     Toast.-information { border-left: outer $tn-blue; }
@@ -843,14 +966,19 @@ class AutorunApp(App):
         cfg = load_hosts()
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
         self.backend = hc.HcBackend(cfg["hc_cmd"])
+        self.RECENT_DAYS = int(cfg["recent_days"])
+        self.inbox_shown = int(cfg["inbox_shown"])
+        self.sync_cmd = cfg["sync_cmd"]  # shown when a move's target folder is missing on the other machine
+        self.projects_dir = cfg["projects_dir"]  # default parent folder of a promoted inbox session
         self.data = {h: {"status": None, "ok": None, "error": None} for h in self.hosts}
         self.summ: dict = {}      # host -> {project: {tokens_today, last_activity, sessions}}
         self.live: dict = {}      # folder key -> live folder (from hc)
         self.spaces: set = set()  # (machine, raw space) with live terminals
         self.past: dict = {}      # folder key -> [past sessions]
+        self.inbox: dict = {}     # host -> {folders: [inbox paths there], sessions: [...]} (`perchd inbox`)
         self.roots: dict = {}     # (machine or "", path) -> git root on that machine
         self.want_roots: set = set()  # (machine, path) of remote paths not resolved yet
-        self.roots_retry: dict = {}   # machine -> time before which a failed `autorun roots` is not retried
+        self.roots_retry: dict = {}   # machine -> time before which a failed `perchd roots` is not retried
         self.snap: dict = {}
         self.pending: dict = {}
         self.updated = None
@@ -891,7 +1019,7 @@ class AutorunApp(App):
         """Project folder of a cwd: its git root on its own machine (cached per machine and path).
 
         A remote path not resolved yet is returned as it is and queued for
-        `resolve_roots` (one `autorun roots` call per machine).
+        `resolve_roots` (one `perchd roots` call per machine).
         """
         k = (machine or "", cwd)
         if k not in self.roots:
@@ -902,7 +1030,7 @@ class AutorunApp(App):
         return self.roots[k]
 
     async def resolve_roots(self):
-        """Ask each machine for the git roots of its queued paths (`autorun roots --json`, batched)."""
+        """Ask each machine for the git roots of its queued paths (`perchd roots --json`, batched)."""
         by = {}
         for m, p in self.want_roots:
             if (host_of(m) in self.hosts and self.data[host_of(m)]["ok"] is not False
@@ -916,7 +1044,7 @@ class AutorunApp(App):
                 res = json.loads(out) if ok else {}
             except ValueError:
                 res = {}
-            if not ok:  # an older autorun there: paths stay as they are; try again in 5 minutes
+            if not ok:  # an older perchd there: paths stay as they are; try again in 5 minutes
                 self.roots_retry[m] = time.time() + 300
             for p, r in res.items():
                 self.roots[(m, p)] = r
@@ -963,12 +1091,63 @@ class AutorunApp(App):
         self.save_mem()
 
     def remember_recent(self, host, rows):
-        """Record folders with recent interactive Claude sessions on a host (from `autorun sessions --recent`)."""
+        """Record folders with recent interactive Claude sessions on a host (from `perchd sessions --recent`)."""
         machine = None if host == "local" else host
         for r in rows:
             f = self.entry(machine, r["path"])
             f["last_activity"] = r["last_activity"]
         self.save_mem()
+
+    def inbox_dirs(self, machine):
+        h = host_of(machine)
+        if h in self.inbox:
+            return self.inbox[h]["folders"]
+        return [os.path.expanduser(x) for x in core.DEFAULTS["inbox"]] if not machine else []
+
+    def in_inbox(self, f):
+        """True for a folder at or below an inbox folder of its machine (its sessions are inbox rows)."""
+        p = f["path"]
+        return any(p == i or p.startswith(i.rstrip("/") + "/") for i in self.inbox_dirs(f.get("machine")))
+
+    def inbox_rows(self):
+        """One row per inbox session on every machine (past from `perchd inbox`, plus live ones not listed yet)."""
+        out, seen, notes = [], set(), self.mem["notes"]
+        live_by = self.live_sessions()
+        for h, ib in self.inbox.items():
+            m = None if h == "local" else h
+            for s in ib.get("sessions", []):
+                lv = live_by.get(s["id"])
+                fk = self.entry(m, s["inbox"])["key"]
+                out.append({"key": f"inbox:{h}:{s['id']}", "host": h, "machine": m, "sid": s["id"], "s": s, "live": lv,
+                            "inbox": s["inbox"], "folder_key": fk, "title": s.get("title"), "prompt": s.get("prompt"),
+                            "note": notes.get(s["id"]), "seen": s["last_activity"], "suggest": s.get("suggest")})
+                seen.add((h, s["id"]))
+        for key, lf in self.live.items():
+            if not self.in_inbox(lf):
+                continue
+            h = host_of(lf["machine"])
+            ibp = next((i for i in self.inbox_dirs(lf["machine"])
+                        if lf["path"] == i or lf["path"].startswith(i.rstrip("/") + "/")), lf["path"])
+            for a in lf["agents"]:
+                sid = a.get("session_id") or a["target"]
+                if (h, sid) in seen:
+                    continue
+                out.append({"key": f"inbox:{h}:{sid}", "host": h, "machine": lf["machine"], "sid": sid, "s": None,
+                            "live": a, "inbox": ibp, "folder_key": self.entry(lf["machine"], ibp)["key"],
+                            "title": a.get("title") or None, "prompt": None, "note": notes.get(sid),
+                            "seen": now_iso(), "suggest": None})
+        order = {"waiting": 0, "working": 1, "idle": 2}
+        out.sort(key=lambda r: (order.get((r["live"] or {}).get("state"), 3), -_ts(r["seen"])))
+        return out
+
+    async def fetch_inbox(self, host):
+        ok, out = await self.call(host, "inbox", "--json", timeout=60)
+        try:
+            if ok:
+                self.inbox[host] = json.loads(out)
+                self.changed()
+        except ValueError:
+            pass
 
     def folder_rows(self):
         """Remembered folders with live state and `visible`; live waiting first, then working, idle, closed by last activity.
@@ -1020,6 +1199,7 @@ class AutorunApp(App):
             self.live = c.get("folders", {})
             self.spaces = {tuple(x) for x in c.get("spaces", []) if isinstance(x, list)}
             self.roots.update({(m, p): r for m, p, r in c.get("roots", [])})
+            self.inbox = {h: v for h, v in c.get("inbox", {}).items() if h in self.hosts}
         except (OSError, ValueError, AttributeError):
             pass
         self.push_screen(HomeScreen())
@@ -1068,17 +1248,26 @@ class AutorunApp(App):
     def action_back(self):
         self.pop_screen()
 
-    def ask(self, question, on_yes):
-        """Inline y/n question in the key bar (instead of a dialog); y runs on_yes, n or Esc drops it."""
-        self.asking = (question, on_yes)
+    def ask(self, question, on_yes, on_no=None):
+        """Inline y/n question in the key bar (instead of a dialog); y runs on_yes, n or Esc on_no (or nothing)."""
+        self.asking = (question, on_yes, on_no)
         self._keybar()
 
     def action_answer(self, yes):
-        q, fn = self.asking
+        q, fn, no = self.asking
         self.asking = None
         self._keybar()
         if yes:
             fn()
+        elif no and yes is not None:
+            no()
+
+    def prompt(self, label, value, on_done):
+        """Inline one-line text field above the key bar; on_done(text), not called on Esc."""
+        for old in self.screen.query(InlinePrompt):
+            old.remove()
+        self.screen.mount(InlinePrompt(label, value, lambda v: v is not None and on_done(v)),
+                          before=self.screen.query_one(KeyBar))
 
     def _keybar(self):
         for kb in self.screen.query(KeyBar):
@@ -1103,11 +1292,11 @@ class AutorunApp(App):
     # ------------------------------------------------------------ remote calls
     def cmd(self, host, *args):
         if host == "local":
-            return [sys.executable, "-m", "autorun", *args]
+            return [sys.executable, "-m", "perchd", *args]
         return ["ssh", *self.SSH_OPTS, host, f"{self.remote_cmd} {shlex.join(args)}"]
 
     async def call(self, host, *args, timeout=15, stdin=None):
-        """Run `autorun ARGS` on a host; return (ok, stdout or error text)."""
+        """Run `perchd ARGS` on a host; return (ok, stdout or error text)."""
         p = None
         try:
             p = await asyncio.create_subprocess_exec(
@@ -1132,7 +1321,7 @@ class AutorunApp(App):
         self.changed()
 
     def host_problems(self):
-        """[(host, one-line reason)] for hosts whose autorun did not answer."""
+        """[(host, one-line reason)] for hosts whose perchd did not answer."""
         out = []
         for h in self.hosts:
             d = self.data[h]
@@ -1140,11 +1329,11 @@ class AutorunApp(App):
                 continue
             e = (d.get("error") or "").lower()
             if "not found" in e or "no such file" in e or "exit status 127" in e:
-                out.append((h, f"autorun not installed — run autorun deploy {h}"))
+                out.append((h, f"perchd not installed — run perchd deploy {h}"))
             elif "timeout" in e or "could not resolve" in e or "connection" in e or "permission denied" in e:
                 out.append((h, f"unreachable ({(d.get('error') or '').splitlines()[-1][:60]})"))
             else:
-                out.append((h, f"autorun failed: {(d.get('error') or 'no answer').splitlines()[-1][:80]}"))
+                out.append((h, f"perchd failed: {(d.get('error') or 'no answer').splitlines()[-1][:80]}"))
         return out
 
     # ------------------------------------------------------------ accounts (by email, merged over hosts)
@@ -1235,17 +1424,18 @@ class AutorunApp(App):
         self.changed()
         self.save_cache()
         await asyncio.gather(*(self.fetch_summary(h) for h in self.online()),
-                             *(self.fetch_recent(h) for h in self.online()))
+                             *(self.fetch_recent(h) for h in self.online()),
+                             *(self.fetch_inbox(h) for h in self.online()))
         self.save_cache()
 
     def save_cache(self):
         cache = {"status": {h: d["status"] for h, d in self.data.items() if d["status"]},
                  "summ": self.summ, "folders": self.live, "spaces": sorted(self.spaces, key=str),
-                 "roots": [[m, p, r] for (m, p), r in self.roots.items() if m]}
+                 "roots": [[m, p, r] for (m, p), r in self.roots.items() if m], "inbox": self.inbox}
         core.state("tui_cache.json").write_text(json.dumps(cache))
 
     def send(self, host, *args, then=None):
-        """Fire an autorun command; report a failure as a notification."""
+        """Fire a perchd command; report a failure as a notification."""
         async def go():
             ok, out = await self.call(host, *args)
             if not ok:
@@ -1314,40 +1504,148 @@ class AutorunApp(App):
             self.action_refresh()
         self.run_worker(go(), group="jump", exclusive=True)
 
-    def move_session(self, key, sid, target, live, argv_for):
-        """Move a session to another folder on the same machine; a live (idle) one is ended first and resumed there.
+    def move_session(self, key, sid, target, live, past=None, machine="same", mkdir=False, git_init=False,
+                     resume=False):
+        """Move a session to another folder; a live (idle) one is ended first and resumed there.
 
-        The move runs `autorun move-session` on the folder's host (ssh for a
-        remote one), so the transcript files are handled where they are.
+        On the same machine `perchd move-session` runs there (ssh for a
+        remote one). To another machine the hub pipes `export-session` from the
+        source into `import-session` on the target (which rewrites the cwd
+        fields and puts the files in the default ~/.claude), then
+        `retire-session` moves the source files to moved-backups.
         """
         f = self.mem["folders"][key]
-        h = host_of(f["machine"])
-        if h not in self.hosts:
-            return self.notify(f"autorun is not set up on {h} (hosts.toml); cannot move sessions there",
-                               severity="warning")
+        dm = f["machine"] if machine == "same" else (machine or None)
+        h, dh = host_of(f["machine"]), host_of(dm)
+        for x in {h, dh}:
+            if x not in self.hosts:
+                return self.notify(f"perchd is not set up on {x} (hosts.toml); cannot move sessions there",
+                                   severity="warning")
+        other = dh != h
 
         async def go():
+            if other:
+                ok, out = await self.call(dh, "import-session", target, "--check", timeout=30)
+                if not ok:
+                    cmd = self.sync_cmd.format(path=f["path"], source=h, host=dh, target=target)
+                    return self.ask(f"{target} does not exist on {dh}. show the command that syncs the folder first?",
+                                    lambda: self.notify(f"run:  {cmd}   then press M again", timeout=30))
             if live:
                 try:
                     await self.backend.kill(live["target"])
                 except hc.BackendError as e:
                     return self.notify(str(e), severity="error", timeout=8)
                 await asyncio.sleep(1.0)  # let claude finish its last transcript write
-            ok, out = await self.call(h, "move-session", sid, target, "--from", f["path"], timeout=60)
-            if not ok:
-                return self.notify(f"move: {out.strip()[-200:]}", severity="error", timeout=10)
-            res = json.loads(out)
-            dest = self.entry(f["machine"], res["new_root"])
+            if other:
+                ok, pkg = await self.call(h, "export-session", sid, "--from", f["path"], timeout=120)
+                if not ok:
+                    return self.notify(f"export: {pkg.strip()[-200:]}", severity="error", timeout=10)
+                ok, out = await self.call(dh, "import-session", target, stdin=pkg.encode(), timeout=120)
+                if not ok:
+                    return self.notify(f"import on {dh}: {out.strip()[-200:]}", severity="error", timeout=10)
+                res = json.loads(out)
+                ok, out2 = await self.call(h, "retire-session", sid, timeout=60)
+                if not ok:
+                    self.notify(f"copied, but the source copy on {h} stayed: {out2.strip()[-160:]}", severity="warning")
+                res["profile_account"] = None
+            else:
+                args = ["move-session", sid, target, "--from", f["path"]] + (["--mkdir"] if mkdir else []) + \
+                    (["--git-init"] if git_init else [])
+                ok, out = await self.call(h, *args, timeout=60)
+                if not ok:
+                    return self.notify(f"move: {out.strip()[-200:]}", severity="error", timeout=10)
+                res = json.loads(out)
+            dest = self.entry(dm, res["new_root"])
             self.save_mem()
             self.past.pop(key, None)
             self.past.pop(dest["key"], None)
-            self.notify(f"moved {sid[:8]} to {dest['name']} ({res['rewritten']} cwd fields rewritten)")
+            note = f" (it was in cswap profile {res['was_profile']}; now in the default ~/.claude on {dh})" \
+                if other and res.get("was_profile") else ""
+            self.notify(f"moved {sid[:8]} to {dest['name']}{' on ' + dh if other else ''} "
+                        f"({res['rewritten']} cwd fields rewritten){note}", timeout=8 if note else 4)
             if isinstance(self.screen, ProjectScreen):
                 self.screen.load()
-            if live:
+            self.action_refresh()
+            if live or resume:
                 await self.fetch_live()
-                self.jump(dest["key"], None, argv_for(res.get("profile_account")))
+                prof = None if other else (res.get("profile_account") or (past or {}).get("profile_account"))
+                self.jump(dest["key"], None, self.session_argv(dest["key"], {"id": sid, "profile_account": prof}))
         self.run_worker(go(), group="move")
+
+    # ------------------------------------------------------------ sessions: shared by home (inbox) and project screens
+    async def conversation(self, machine, ref):
+        """({items}, None) or (None, error) for a session id or transcript file on a machine."""
+        h = host_of(machine)
+        if h == "local" and not machine:
+            try:
+                return await asyncio.to_thread(sessions.transcript, ref), None
+            except (ValueError, OSError) as e:
+                return None, str(e)
+        ok, out = await self.call(h, "transcript", "--json", ref, timeout=30)
+        try:
+            return (json.loads(out), None) if ok else (None, out.strip())
+        except ValueError:
+            return None, out.strip()
+
+    def session_argv(self, key, resume=None):
+        """argv that starts (or resumes) claude in folder `key`.
+
+        A transcript stored in a cswap profile is resumed under that account;
+        otherwise the autorun project's account when the folder is marked, or
+        plain claude. `--share-history` makes the profile use
+        ~/.claude/projects, so a session is found whichever account wrote it.
+        """
+        h, p = self.marked(self.mem["folders"].get(key))
+        acc = (resume or {}).get("profile_account")  # a cswap profile number on the folder's machine
+        if not acc and p and str(p.get("account")) != "auto":
+            acc = self.acc_number(h, str(p["account"]))  # the pinned email -> this machine's number
+            if acc is None:
+                self.notify(f"account {p['account']} is not on {h}; starting plain claude", severity="warning")
+        args = ["--resume", resume["id"]] if resume else []
+        f = self.mem["folders"].get(key) or {}
+        conf = ((self.data.get(host_of(f.get("machine"))) or {}).get("status") or {}).get("config") or {}
+        if acc:
+            return [conf.get("cswap_cmd") or "cswap", "run", acc, "--share-history", *(["--", *args] if args else [])]
+        return [conf.get("claude_cmd") or "claude", *args]
+
+    def edit_note(self, sid, then):
+        if not sid:
+            return self.notify("this session has no Claude session id yet", severity="warning")
+        notes = self.mem["notes"]
+
+        def done(text):
+            if text:
+                notes[sid] = text
+            else:
+                notes.pop(sid, None)
+            self.save_mem()
+            then()
+        self.prompt("note: ", notes.get(sid, ""), done)
+
+    def move_flow(self, key, live, past, resume=False):
+        """M: pick a folder (any machine) for a session of folder `key`, confirm inline, move it."""
+        sid = live.get("session_id") if live else past["id"]
+        if not sid:
+            return self.notify("this session has no Claude session id yet", severity="warning")
+        if live and live["state"] != "idle":
+            return self.notify(f"{live['target']} is {live['state']}; a live session moves only when idle",
+                               severity="warning")
+        sp = self.mem["folders"][key]
+        others = [f for f in self.mem["folders"].values() if f["key"] != key and not self.in_inbox(f)]
+
+        def picked(t):
+            if t:
+                self.confirm_move(key, sid, t.get("machine"), t["path"], live, past)
+        self.push_screen(FolderPicker(others, sp["machine"]), picked)
+
+    def confirm_move(self, key, sid, machine, path, live, past, mkdir=False, git_init=False, resume=False):
+        sp = self.mem["folders"][key]
+        where = "" if (machine or None) == (sp["machine"] or None) else f" on {machine or 'local'}"
+        name = folder_name(path) + where
+        what = (f"end {live['target']}, move its session to {name} and resume it there?" if live
+                else f"move session {sid[:8]} to {name}?")
+        self.ask(what, lambda: self.move_session(key, sid, path, live, past, machine=machine, mkdir=mkdir,
+                                                 git_init=git_init, resume=resume))
 
     def attach(self, addr):
         try:
@@ -1389,7 +1687,7 @@ class AutorunApp(App):
             return
         h = host_of(sp["machine"])
         if h not in self.hosts or not self.data[h]["status"]:
-            return self.notify(f"autorun is not set up on {h} (hosts.toml)", severity="warning")
+            return self.notify(f"perchd is not set up on {h} (hosts.toml)", severity="warning")
         _, p = self.marked(sp)
         if p:  # unmark: autorun off at once; settings stay in the host config (marked = false)
             self.set_project(h, p, "marked", False)
@@ -1468,7 +1766,7 @@ class AutorunApp(App):
         h, p = self.current()
         if not p:
             return self.unmarked()
-        from autorun.ui import ProjectForm
+        from perchd.ui import ProjectForm
         accs = [(self.acc_label(a["email"]), a["email"]) for a in self.accounts()]
 
         def done(ok):
@@ -1491,11 +1789,11 @@ class AutorunApp(App):
 
     def action_budget(self):
         if self.main_status():
-            from autorun.admin import BudgetScreen
+            from perchd.admin import BudgetScreen
             self.push_screen(BudgetScreen())
 
     def action_accounts(self):
-        from autorun.admin import AccountsScreen
+        from perchd.admin import AccountsScreen
         self.push_screen(AccountsScreen())
 
     def action_pause_all(self):
@@ -1513,7 +1811,7 @@ class AutorunApp(App):
         st = self.main_status()
         if not st:
             return
-        from autorun.ui import SettingsScreen
+        from perchd.ui import SettingsScreen
 
         def apply(changes):
             for k, v in (changes or {}).items():
@@ -1526,7 +1824,7 @@ class AutorunApp(App):
         self.push_screen(SettingsScreen(st["config"]), apply)
 
 
-PROCS = hc.PROCS  # autorun/ssh subprocesses share the backend's kill list
+PROCS = hc.PROCS  # perchd/ssh subprocesses share the backend's kill list
 
 
 def run(popup=False):

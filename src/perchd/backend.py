@@ -4,8 +4,8 @@ All calls go through the configurable `hc_cmd`. Reads and the hc-tui
 document use `hc connect` (JSON-RPC over stdin/stdout); attach uses the CLI.
 
 `terminal.list` returns the terminals of every machine the core knows. A
-local terminal has an address like `t7`; a remote one `work/t7`, where
-`work` is the hc machine name. The hub matches that name to the host name in
+local terminal has an address like `t7`; a remote one `server1/t7`, where
+`server1` is the hc machine name. The hub matches that name to the host name in
 hosts.toml, so the two must be the same.
 
 The hub's projects are folders (the git root of a terminal's cwd). hc-tui
@@ -24,7 +24,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from autorun import hcdoc
+from perchd import hcdoc
 
 # hc status words (hc-tui crates/hc-tui/src/chrome/status.rs) -> hub states.
 # done/ready/finished = the agent finished its turn and sits at its prompt.
@@ -35,7 +35,7 @@ SHELLS = ("bash", "zsh", "sh", "fish", "nu", "dash")  # hc reports a plain shell
 
 def _log(argv, rc, text):
     """Append a write call (run, attach) and its answer to state/hc.log, for debugging jumps."""
-    from autorun import core
+    from perchd import core
     try:
         with open(core.state("hc.log"), "a") as f:
             f.write(f"{time.strftime('%F %T')} rc={rc} {shlex.join(argv)}\n  {text.strip()[:500]}\n")
@@ -62,7 +62,7 @@ def kill_all():
 
 def _backup(value, version):
     """Save the document before a write: state/hc-doc-backups/<timestamp>.json, the last 20 kept."""
-    from autorun import core
+    from perchd import core
     d = core.state("hc-doc-backups")
     d.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S.%f")
@@ -166,7 +166,7 @@ def is_home(path):
 
 
 def folder_key(machine, path):
-    """Hub key of a project folder: 'local:/path' or 'work:/path'."""
+    """Hub key of a project folder: 'local:/path' or 'server1:/path'."""
     return f"{machine or 'local'}:{path}"
 
 
@@ -416,7 +416,7 @@ class HcBackend:
     def attach(self, target):
         """Attach in the foreground (the caller must have suspended its UI); return the exit code."""
         argv = self.attach_argv(target)
-        print(f"\n  attaching to {target}  -  ctrl+\\ returns to the autorun hub\n", flush=True)
+        print(f"\n  attaching to {target}  -  ctrl+\\ returns to the perchd hub\n", flush=True)
         try:
             rc = subprocess.run(argv).returncode
         except OSError as e:

@@ -1,0 +1,163 @@
+---
+name: perchd
+description: Use perchd to see and act on Claude Code projects and sessions across several machines. Use it for an overview of project folders and their live or past sessions on every machine, to find, resume or move a session (also to another machine), to check subscription usage, daily caps and cswap accounts, to schedule unattended "autorun" runs of a project, and to set up perchd on a new machine.
+---
+
+# perchd
+
+perchd lists the project folders on every machine (the laptop and servers
+reached over ssh), their live and past Claude Code sessions, and the usage of
+each subscription account. Its "autorun" feature runs unattended Claude Code
+sessions on marked projects from a systemd timer, under a daily cap per
+account. Accounts are managed with cswap (claude-swap); terminals with hc (the
+herdr-core CLI). The person uses the hub (`perchd tui`); agents use the CLI.
+
+Run a command on another machine with `ssh HOST ~/.local/bin/perchd ARGS`.
+Every command below works the same there.
+
+## Rules for agents
+
+- Use the CLI with `--json`. Do not start or scrape the TUI.
+- Never resume a session that is live. Check first: `hc ls` (a terminal with
+  the label `claude.session=ID` is live), or ask the person.
+- Never raise a cap, unmark a project or change its account or priority
+  unless the person asks for exactly that.
+- Never run `cswap switch` (it changes the account of every running session).
+  `perchd cswap` passes only list, alias, enable, disable, export and import.
+- Do not move a transcript by hand: use `perchd move-session` (it keeps a backup
+  in the state folder `moved-backups/` and rewrites the `cwd` fields).
+- `perchd run-now`, `perchd tick` and `perchd deploy` cost tokens or change
+  other machines: run them only when asked.
+
+## Commands
+
+Paths below are examples. Times are ISO 8601 with offset, in the configured
+time zone. Tokens = input + output + cache creation tokens.
+
+`perchd status --json`: this machine's config, accounts, marked projects and
+the scheduler's next decision.
+
+```json
+{"host": "server1", "now": "2026-12-02T09:15:00+01:00", "timer": true,
+ "config": {"start_time": "17:00", "end_time": "07:00", "daily_cap_pct": 8.0, "timezone": "Europe/Berlin"},
+ "window": {"inside": false, "opens_in_min": 465},
+ "accounts": [{"number": "1", "email": "alice@example.com", "h5": 12, "d7": 24, "spend_today": 0.5, "cap": 8.0,
+               "eligible": false, "reason": "outside the run window"}],
+ "projects": [{"name": "myproject", "path": "/home/user/projects/myproject", "state": "ready",
+               "priority": 50, "account": "auto", "marked": true, "blocked": null, "done": 3, "total": 9}],
+ "running": null, "decision": {"project": null, "reason": "outside the run window"},
+ "budget": [...], "samples": [...]}
+```
+
+`perchd sessions PATH --json [--limit N]`: past sessions of one folder, newest first.
+
+```json
+[{"id": "0b4c...-uuid", "file": "/home/user/.claude/projects/-home-user-projects-myproject/0b4c....jsonl",
+  "title": "Fix the parser", "prompt": "the parser fails on empty lines", "last_activity": "2026-12-01T18:02:11+01:00",
+  "tokens": 182000, "cache_read": 2400000, "tokens_today": 0, "messages": 14, "account": null, "profile_account": null}]
+```
+
+`profile_account` is set when the transcript lives in a cswap profile: resume
+it with `cswap run N --share-history -- --resume ID`, else `claude --resume ID`.
+
+`perchd sessions --json`: tokens today per marked project.
+
+```json
+{"myproject": {"tokens_today": 51000, "sessions": 12, "last_activity": "2026-12-02T08:40:00+01:00"}}
+```
+
+`perchd sessions --recent DAYS --json`: folders with interactive sessions in the last DAYS days.
+
+```json
+[{"path": "/home/user/projects/myproject", "last_activity": "2026-12-02T08:40:00+01:00", "sessions": 3}]
+```
+
+`perchd transcript ID --json [--turns 30]`: a session as a short conversation
+(prompts, the first lines of each reply, one line of tool use per turn).
+
+```json
+{"id": "0b4c...", "file": "...", "items": [{"k": "user", "t": "the parser fails on empty lines"},
+  {"k": "tools", "t": "ran 2 commands · edited 1 file"}, {"k": "ai", "t": "Fixed: ...", "cut": true}]}
+```
+
+`perchd inbox --json`: sessions started in the inbox folders (config `inbox`),
+with a suggested project root when most of the work happened elsewhere.
+
+```json
+{"folders": ["/home/user/assistant"], "sessions": [{"id": "...", "file": "...", "inbox": "/home/user/assistant",
+  "cwd": "/home/user/assistant", "title": "Printer shelf", "prompt": "...", "last_activity": "...",
+  "tokens": 9000, "account": null, "profile_account": null, "suggest": "/home/user/projects/printer-shelf"}]}
+```
+
+`perchd roots PATH... --json`: the git root of each path (the path itself when none).
+
+```json
+{"/home/user/projects/myproject/src": "/home/user/projects/myproject"}
+```
+
+`perchd move-session ID TARGET [--from FOLDER] [--mkdir [--git-init]]`: move a
+past session to another folder on the same machine.
+
+```json
+{"id": "...", "profile_account": null, "from": "...", "to": "...", "old_root": "/home/user/assistant",
+ "new_root": "/home/user/projects/printer-shelf", "rewritten": 41, "backup": "..."}
+```
+
+To another machine: `perchd export-session ID` on the source (JSON with the
+files base64-encoded), piped into `perchd import-session TARGET` on the target
+(`--check` only tests that TARGET exists; exit code 1 with "missing: ..." when
+not), then `perchd retire-session ID` on the source (moves the files to
+`moved-backups/`).
+
+```json
+{"id": "...", "to": "/home/user/.claude/projects/-home-user-projects-x/ID.jsonl", "new_root": "/home/user/projects/x",
+ "rewritten": 41, "was_profile": null}
+```
+
+Autorun (scheduling of marked projects), on the project's machine:
+
+| Command | Does |
+|---|---|
+| `perchd add NAME PATH [--roadmap ROADMAP.md] [--priority 50] [--account auto\|EMAIL] [--autorun on\|off]` | mark a folder for autorun |
+| `perchd set project NAME KEY VALUE` | change one project setting (VALUE is TOML: `60`, `true`, `"auto"`) |
+| `perchd set KEY VALUE` | change a machine setting, e.g. `set paused true` |
+| `perchd set cap EMAIL DAY PCT\|default` | cap of one account on one weekday (Mon..Sun) |
+| `perchd remove NAME` | forget a marked project |
+| `perchd unblock NAME` | delete the project's `.perchd/BLOCKED` |
+| `perchd run-now NAME` | start one run now (ignores the window, not the cap) |
+| `perchd log NAME` | output of the last run |
+| `perchd tick [--dry-run]` | what the timer runs; `--dry-run` prints the decision only |
+
+A run reads the project's roadmap, does the next unchecked item, commits
+locally and never pushes. When it needs a decision it writes the reason to
+`.perchd/BLOCKED` and the project waits until unblocked.
+
+Other commands: `perchd version`, `perchd config --example` (commented example
+configuration), `perchd migrate` (moves an old autorun setup), `perchd skill
+install [--path DIR]`, `perchd cswap list --json`, `perchd add-account`
+(interactive login), `perchd tui [--popup]` (the hub, for people).
+
+## Set up a new machine
+
+1. On the new machine: install uv, Claude Code and cswap; log in to each
+   subscription account and add it with `cswap add` (or, from the hub's
+   accounts screen, `C` copies the accounts from another machine).
+2. Make the machine reachable as an hc machine (`hc machine ls` on the
+   laptop shows it) and by ssh under the same name.
+3. On the laptop, in the perchd source checkout: `perchd deploy HOST --timer`.
+   It builds a wheel, installs it there with `uv tool install`, migrates an
+   old autorun setup and enables the timer (every 15 minutes). On a server
+   also run `loginctl enable-linger $USER` there once.
+4. On the new machine, set at least `timezone` in
+   `~/.config/perchd/config.toml` (see `perchd config --example`).
+5. On the laptop, add HOST to `hosts` in `~/.config/perchd/hosts.toml`.
+6. Check: `ssh HOST ~/.local/bin/perchd status --json` answers, and the hub
+   shows the machine without an error line.
+
+## Files
+
+- `~/.config/perchd/config.toml`: per-machine settings and marked projects.
+- `~/.config/perchd/hosts.toml`: the hub's settings (machines, commands).
+- `~/.local/state/perchd/`: usage samples, runs, caches, `hub.json` (notes,
+  remembered folders), `moved-backups/`.
+- `PERCHD_HOME=DIR` moves both to `DIR/config` and `DIR/state` (for tests).

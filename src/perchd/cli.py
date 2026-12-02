@@ -1,25 +1,26 @@
-"""Command-line interface for autorun."""
+"""Command-line interface for perchd."""
 
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from autorun import core
+from perchd import core
 
 UNIT = """[Unit]
-Description=autorun tick
+Description=perchd autorun tick
 
 [Service]
 Type=oneshot
 ExecStart={exe} tick
 """
 TIMER = """[Unit]
-Description=autorun tick every 15 minutes
+Description=perchd autorun tick every 15 minutes
 
 [Timer]
 OnCalendar=*:0/15
@@ -131,29 +132,32 @@ def account_email(cfg, key):
 
 def version():
     from importlib.metadata import version as v
-    return v("autorun")
+    return v("perchd")
 
 
 def deploy(host, timer=False):
     """Build a wheel from this checkout, copy it to `host` and install it there with `uv tool install`.
 
     Only ssh and scp are used; the host needs uv in ~/.local/bin. With
-    `timer`, `autorun install-timer` runs there too.
+    `timer`, `perchd install-timer` runs there too. `perchd migrate` runs
+    there first: it moves an old autorun config and state and replaces old
+    autorun systemd units with perchd ones in the same timer state.
     """
     root = Path(__file__).resolve().parents[2]
     if not (root / "pyproject.toml").exists():
-        sys.exit("deploy needs the autorun source checkout (pyproject.toml not found)")
-    out = Path(tempfile.mkdtemp(prefix="autorun-wheel-"))
+        sys.exit("deploy needs the perchd source checkout (pyproject.toml not found)")
+    out = Path(tempfile.mkdtemp(prefix="perchd-wheel-"))
     subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out), str(root)], check=True,
                    stdout=subprocess.DEVNULL)
     whl = next(out.glob("*.whl"))
-    print(f"local:  autorun {version()} -> {whl.name}", flush=True)
+    print(f"local:  perchd {version()} -> {whl.name}", flush=True)
     remote = f"/tmp/{whl.name}"
     subprocess.run(["scp", "-q", str(whl), f"{host}:{remote}"], check=True)
     cmd = (f"$HOME/.local/bin/uv tool install --force --quiet {remote} && rm -f {remote}"
-           f" && echo \"{host}: autorun $($HOME/.local/bin/autorun version)\"")
+           f" && $HOME/.local/bin/perchd migrate --as {shlex.quote(host)}"
+           f" && echo \"{host}: perchd $($HOME/.local/bin/perchd version)\"")
     if timer:
-        cmd += " && $HOME/.local/bin/autorun install-timer"
+        cmd += " && $HOME/.local/bin/perchd install-timer"
     r = subprocess.run(["ssh", host, cmd])
     shutil.rmtree(out, ignore_errors=True)
     if r.returncode:
@@ -162,18 +166,18 @@ def deploy(host, timer=False):
 
 
 def timer_state(host):
-    """The autorun timer on `host` as systemd reports it: 'enabled, next tick 09:15', 'disabled', 'not installed'."""
-    q = ("systemctl --user is-enabled autorun.timer 2>/dev/null; echo; "
-         "t=$(systemctl --user show autorun.timer -p NextElapseUSecRealtime --value 2>/dev/null); "
+    """The perchd timer on `host` as systemd reports it: 'enabled, next tick 09:15', 'disabled', 'not installed'."""
+    q = ("systemctl --user is-enabled perchd.timer 2>/dev/null; echo; "
+         "t=$(systemctl --user show perchd.timer -p NextElapseUSecRealtime --value 2>/dev/null); "
          "[ -n \"$t\" ] && date -d \"$t\" +@%s 2>/dev/null")
     r = subprocess.run(["ssh", host, q], capture_output=True, text=True)
     lines = [x.strip() for x in r.stdout.splitlines()]
     state = lines[0] if lines and lines[0] else "not-found"
     nxt = next((x for x in lines[1:] if x), "")
     if state in ("not-found", ""):
-        return f"not installed (runs only with run-now; autorun deploy {host} --timer adds it)"
+        return f"not installed (runs only with run-now; perchd deploy {host} --timer adds it)"
     if state != "enabled":
-        return f"{state} (autorun deploy {host} --timer enables it)"
+        return f"{state} (perchd deploy {host} --timer enables it)"
     if nxt.startswith("@"):
         from datetime import datetime
 
@@ -182,21 +186,45 @@ def timer_state(host):
     return f"enabled, next tick {nxt or 'unknown'}"
 
 
-def install_timer():
-    """Write and enable the systemd user service and timer."""
-    exe = shutil.which("autorun") or f"{sys.executable} -m autorun"
+def write_units():
+    """Write perchd.service and perchd.timer (not enabled)."""
+    exe = shutil.which("perchd") or f"{sys.executable} -m perchd"
     d = Path.home() / ".config/systemd/user"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "autorun.service").write_text(UNIT.format(exe=exe))
-    (d / "autorun.timer").write_text(TIMER)
+    (d / "perchd.service").write_text(UNIT.format(exe=exe))
+    (d / "perchd.timer").write_text(TIMER)
     subprocess.run(["systemctl", "--user", "daemon-reload"])
-    subprocess.run(["systemctl", "--user", "enable", "--now", "autorun.timer"])
+
+
+def install_timer():
+    """Write and enable the systemd user service and timer."""
+    write_units()
+    subprocess.run(["systemctl", "--user", "enable", "--now", "perchd.timer"])
     print("Timer enabled. On a server also run: loginctl enable-linger $USER")
+
+
+def migrate_units():
+    """Replace old autorun.service/.timer with perchd units in the same timer state; return report lines."""
+    d = Path.home() / ".config/systemd/user"
+    old = [d / "autorun.service", d / "autorun.timer"]
+    if not any(p.exists() for p in old):
+        return []
+    r = subprocess.run(["systemctl", "--user", "is-enabled", "autorun.timer"], capture_output=True, text=True)
+    was = r.stdout.strip() or "not-found"
+    subprocess.run(["systemctl", "--user", "disable", "--now", "autorun.timer"], capture_output=True)
+    subprocess.run(["systemctl", "--user", "stop", "autorun.service"], capture_output=True)
+    for p in old:
+        p.unlink(missing_ok=True)
+    write_units()
+    if was == "enabled":
+        subprocess.run(["systemctl", "--user", "enable", "--now", "perchd.timer"], capture_output=True)
+    return [f"removed autorun.service and autorun.timer (timer was {was})",
+            f"installed perchd.service and perchd.timer ({'enabled' if was == 'enabled' else 'not enabled'})"]
 
 
 def main():
     """Parse arguments and dispatch."""
-    ap = argparse.ArgumentParser(prog="autorun")
+    ap = argparse.ArgumentParser(prog="perchd")
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("tick")
     t.add_argument("--dry-run", action="store_true")
@@ -229,14 +257,39 @@ def main():
     mv.add_argument("id")
     mv.add_argument("target", help="project folder the session moves to")
     mv.add_argument("--from", dest="source", help="old project folder (default: git root of the session's cwd)")
+    mv.add_argument("--mkdir", action="store_true", help="create the target folder first")
+    mv.add_argument("--git-init", action="store_true", help="with --mkdir: run git init in it")
+    tr = sub.add_parser("transcript", help="a session as a compact conversation (JSON)")
+    tr.add_argument("ref", help="session id or transcript file")
+    tr.add_argument("--turns", type=int, default=30)
+    tr.add_argument("--json", action="store_true")
+    ib = sub.add_parser("inbox", help="sessions of the inbox folders (config `inbox`), JSON")
+    ib.add_argument("--json", action="store_true")
+    ex = sub.add_parser("export-session", help="a session's files as JSON on stdout (for import-session elsewhere)")
+    ex.add_argument("id")
+    ex.add_argument("--from", dest="source")
+    im = sub.add_parser("import-session", help="write a session from export-session (stdin) into TARGET's project dir")
+    im.add_argument("target")
+    im.add_argument("--check", action="store_true", help="only check that TARGET exists here")
+    sub.add_parser("retire-session", help="move a session's files to moved-backups").add_argument("id")
     sub.add_parser("cswap").add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("add-account")
     for c in ("remove", "unblock", "run-now", "log"):
         sub.add_parser(c).add_argument("name")
     sub.add_parser("install-timer")
+    sk = sub.add_parser("skill", help="install the perchd agent skill (SKILL.md) for Claude Code")
+    sk.add_argument("action", choices=["install"])
+    sk.add_argument("--path", default="~/.claude/skills/perchd", help="folder for SKILL.md (default %(default)s)")
+    sub.add_parser("config", help="print the commented example configuration").add_argument(
+        "--example", action="store_true", required=True)
+    sub.add_parser("migrate", help="move an old autorun config, state and systemd units to perchd (once)"
+                   ).add_argument("--as", dest="as_", metavar="HOST", help="host name for the report")
     sub.add_parser("tui").add_argument("--popup", action="store_true",
                                        help="for an hc-tui popup key: Esc/q close, Enter closes after acting")
     args = ap.parse_args()
+    moved = core.migrate_home()
+    for m in moved:  # stderr: stdout of --json commands stays clean
+        print(f"perchd: moved {m}", file=sys.stderr)
 
     if args.cmd == "tick":
         core.tick(args.dry_run, args.project, ignore_window=bool(args.project))
@@ -251,7 +304,7 @@ def main():
     elif args.cmd == "version":
         print(version())
     elif args.cmd == "roots":
-        from autorun import sessions
+        from perchd import sessions
 
         print(json.dumps({p: sessions.git_root(p) if os.path.isdir(p) else p for p in args.paths}))
     elif args.cmd == "deploy":
@@ -261,7 +314,7 @@ def main():
     elif args.cmd == "add":
         cmd_add(args)
     elif args.cmd == "sessions":
-        from autorun import sessions
+        from perchd import sessions
 
         if args.preview:
             out = sessions.preview(args.preview)
@@ -273,12 +326,40 @@ def main():
             out = sessions.summary(core.load_config()["projects"])
         print(json.dumps(out) if args.json else json.dumps(out, indent=1))
     elif args.cmd == "move-session":
-        from autorun import sessions
+        from perchd import sessions
 
         try:
+            if args.mkdir:
+                t = Path(args.target).expanduser()
+                t.mkdir(parents=True, exist_ok=True)
+                if args.git_init and not (t / ".git").exists():
+                    subprocess.run(["git", "init", "-q", str(t)], check=True)
             print(json.dumps(sessions.move(args.id, args.target, args.source)))
-        except (ValueError, OSError) as e:
+        except (ValueError, OSError, subprocess.CalledProcessError) as e:
             sys.exit(f"move-session: {e}")
+    elif args.cmd in ("transcript", "inbox", "export-session", "import-session", "retire-session"):
+        from perchd import sessions
+
+        try:
+            if args.cmd == "transcript":
+                out = sessions.transcript(args.ref, args.turns)
+            elif args.cmd == "inbox":
+                out = sessions.inbox(core.load_config().get("inbox", core.DEFAULTS["inbox"]))
+            elif args.cmd == "export-session":
+                out = sessions.export(args.id, args.source)
+            elif args.cmd == "retire-session":
+                out = sessions.retire(args.id)
+            elif args.check:
+                if not Path(args.target).expanduser().is_dir():
+                    sys.exit(f"folder {args.target} does not exist on this machine")
+                out = {"ok": True}
+            else:
+                out = sessions.import_session(args.target, json.load(sys.stdin))
+        except FileNotFoundError as e:
+            sys.exit(f"missing: {e}")
+        except (ValueError, OSError, KeyError) as e:
+            sys.exit(f"{args.cmd}: {e}")
+        print(json.dumps(out))
     elif args.cmd == "cswap":
         cmd_cswap(core.load_config(), args.argv)
     elif args.cmd == "add-account":
@@ -289,9 +370,10 @@ def main():
         core.save_config(cfg)
     elif args.cmd == "unblock":
         p = core.load_config()["projects"][args.name]
-        (Path(p["path"]) / ".autorun/BLOCKED").unlink(missing_ok=True)
+        for f in core.BLOCKED_FILES:
+            (Path(p["path"]) / f).unlink(missing_ok=True)
     elif args.cmd == "run-now":
-        subprocess.Popen([sys.executable, "-m", "autorun", "tick", "--project", args.name],
+        subprocess.Popen([sys.executable, "-m", "perchd", "tick", "--project", args.name],
                          start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f"started {args.name} in background")
@@ -299,7 +381,22 @@ def main():
         cmd_log(args.name)
     elif args.cmd == "install-timer":
         install_timer()
+    elif args.cmd == "skill":
+        from importlib.resources import files
+
+        d = Path(args.path).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "SKILL.md").write_text(files("perchd").joinpath("skill/SKILL.md").read_text())
+        print(f"wrote {d / 'SKILL.md'}")
+    elif args.cmd == "config":
+        from perchd import examples
+
+        print(examples.CONFIG + "\n" + examples.HOSTS, end="")
+    elif args.cmd == "migrate":
+        lines = [f"moved {m}" for m in moved] + migrate_units()
+        who = args.as_ or "this machine"
+        print("\n".join(f"{who}: {x}" for x in lines) if lines else f"{who}: nothing to migrate")
     elif args.cmd == "tui":
-        from autorun.tui import run
+        from perchd.tui import run
 
         run(popup=args.popup)

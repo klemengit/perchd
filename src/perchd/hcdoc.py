@@ -44,7 +44,7 @@ def local_key(key):
 
 
 def machine_of(address):
-    """`work/t8` -> 'work', `t8` -> None."""
+    """`server1/t8` -> 'server1', `t8` -> None."""
     return address.split("/", 1)[0] if "/" in address else None
 
 

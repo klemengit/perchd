@@ -1,0 +1,72 @@
+"""The commented example configuration printed by `perchd config --example`."""
+
+CONFIG = '''\
+# ~/.config/perchd/config.toml: one per machine (laptop and every server).
+# Every key is optional; the values shown are the defaults unless marked "example".
+
+# Time zone of the run window, "today" and the budget days. Default: this
+# machine's zone. Servers often run in UTC, so set the same zone on every host.
+# timezone = "Europe/Berlin"                    # example
+
+# host_name = "server1"                         # example: name in run records
+
+# Run window for unattended runs (clock times in `timezone`; may cross midnight).
+# start_time = "17:00"
+# end_time = "07:00"
+# paused = false                                # true: no unattended runs on this machine
+
+# Usage limits of each subscription account, in % of its weekly (7-day) limit.
+# daily_cap_pct = 8.0                           # per account and day
+# max_5h_pct = 80.0                             # skip while the 5-hour window is above this
+# max_7d_pct = 95.0                             # skip while the 7-day window is above this
+# max_minutes = 45                              # one run is stopped after this
+
+# Per-account, per-day caps (account = email as cswap shows it).
+# [caps."alice@example.com"]                    # example
+# Mon = 10.0
+# Sat = 4.0
+
+# Commands perchd calls.
+# claude_cmd = "claude"
+# cswap_cmd = "cswap"
+
+# Folders where you start loose questions; the hub lists their sessions as an inbox.
+# inbox = []
+# inbox = ["~/assistant"]                       # example
+
+# Prompt of an unattended run; {roadmap} is the project's roadmap file.
+# prompt = "Read {roadmap} and do the next unchecked item. ... write the reason to .perchd/BLOCKED and stop."
+
+# A project marked for autorun (the hub's `m` key or `perchd add` writes these).
+# [projects.myproject]                          # example
+# path = "/home/user/projects/myproject"
+# roadmap = "ROADMAP.md"
+# priority = 50                                 # higher runs first
+# account = "auto"                              # or an email: always this account
+# enabled = true
+# paused = false
+# archived = false
+# marked = true                                 # false: autorun off, settings kept
+# claude_args = ["--dangerously-skip-permissions"]
+# prompt = "..."                                # overrides the global prompt
+'''
+
+HOSTS = '''\
+# ~/.config/perchd/hosts.toml: the hub's own settings (only on the machine that runs `perchd tui`).
+
+# Machines the hub reads, in this order (keys 1-9). "local" is this machine;
+# other names are ssh host names and must match the hc machine names.
+# hosts = ["local"]
+# hosts = ["local", "server1", "server2"]       # example
+
+# remote_cmd = "~/.local/bin/perchd"            # perchd on the other machines
+# hc_cmd = "hc"                                 # the herdr-core CLI
+
+# projects_dir = "~/projects"                   # default parent folder when an inbox session becomes a project
+# recent_days = 14                              # closed folders and inbox sessions older than this are folded
+# inbox_shown = 8                               # past inbox sessions listed before "+N more"
+
+# Shown when a session moves to a folder that does not exist on the other machine.
+# {path}: source folder, {source}: its machine, {host}: target machine, {target}: target folder.
+# sync_cmd = "rsync -a {path}/ {host}:{target}/"
+'''
