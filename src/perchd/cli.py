@@ -80,6 +80,7 @@ def cmd_cswap(cfg, argv):
     """Pass a whitelisted command through to cswap and drop the usage cache."""
     if not argv or argv[0] not in CSWAP_ALLOWED:
         sys.exit(f"allowed cswap commands: {', '.join(sorted(CSWAP_ALLOWED))}")
+    core.ensure_path(cfg)
     code = subprocess.run([cfg["cswap_cmd"], *argv]).returncode
     core.state("cswap_cache.json").unlink(missing_ok=True)
     sys.exit(code)
@@ -93,7 +94,8 @@ def add_account(cfg):
     read its usage % and the daily cap would not work; hence the login flow.
     """
     print("Log in with the account to add (browser or URL + code).", flush=True)
-    if subprocess.run(["claude", "auth", "login", "--claudeai"]).returncode != 0:
+    core.ensure_path(cfg)
+    if subprocess.run([cfg["claude_cmd"], "auth", "login", "--claudeai"]).returncode != 0:
         sys.exit("login failed")
     code = subprocess.run([cfg["cswap_cmd"], "add"]).returncode
     core.state("cswap_cache.json").unlink(missing_ok=True)
@@ -236,19 +238,8 @@ def migrate_units():
 CLIENT_CHOICES = ("auto", "hc-tui", "herdr-app", "attach")
 
 
-def user_path():
-    """Put ~/.local/bin on PATH: ssh commands and the systemd timer start without it,
-    and cswap, claude and uv are usually installed there."""
-    path = os.environ.get("PATH", "").split(os.pathsep)
-    for d in (Path.home() / ".local" / "bin",):
-        if d.is_dir() and str(d) not in path:
-            path.insert(0, str(d))
-    os.environ["PATH"] = os.pathsep.join(path)
-
-
 def main():
     """Parse arguments and dispatch."""
-    user_path()
     ap = argparse.ArgumentParser(prog="perchd", description="Without a command: open the hub (same as `perchd tui`).")
     ap.add_argument("--popup", action="store_true", help="with no command: open the hub as an hc-tui popup")
     ap.add_argument("--client", choices=CLIENT_CHOICES,

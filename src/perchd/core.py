@@ -178,6 +178,34 @@ def append(path, rec):
         f.write(json.dumps(rec) + "\n")
 
 
+# ---------------------------------------------------------------- PATH
+_path_done = False
+
+
+def ensure_path(cfg):
+    """Make cswap and claude findable when perchd starts without the user's PATH (ssh, systemd).
+
+    When one is missing, ask the user's interactive login shell for its PATH
+    (it includes ~/.bashrc additions such as mise) and append the folders not
+    yet on PATH; without an answer, add ~/.local/bin.
+    """
+    global _path_done
+    if _path_done or all(shutil.which(cfg[k]) for k in ("cswap_cmd", "claude_cmd")):
+        return
+    _path_done = True
+    shell = os.environ.get("SHELL") or "/bin/bash"
+    extra = [str(Path.home() / ".local" / "bin")]
+    try:
+        out = subprocess.run([shell, "-ilc", 'printf "\\n__PERCHD_PATH=%s\\n" "$PATH"'], capture_output=True,
+                             text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
+        line = next((x for x in out.splitlines() if x.startswith("__PERCHD_PATH=")), "")
+        extra = line.split("=", 1)[1].split(os.pathsep) if line else extra
+    except (OSError, subprocess.SubprocessError):
+        pass
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(path + [d for d in extra if d and d not in path])
+
+
 # ---------------------------------------------------------------- usage
 def sample(cfg, force=False):
     """Return current usage per account; call cswap at most every CACHE_S seconds.
@@ -191,6 +219,7 @@ def sample(cfg, force=False):
         c = json.loads(cache.read_text())
         if all(not k.isdigit() for k in c):  # an older cache keyed by number is refreshed
             return c
+    ensure_path(cfg)
     try:
         out = subprocess.run([cfg["cswap_cmd"], "list", "--json"], capture_output=True,
                              text=True, timeout=30).stdout
@@ -490,6 +519,7 @@ def run_project(cfg, acc, name):
     state("running.json").write_text(json.dumps(
         {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
          "host": cfg.get("host_name"), "pid": os.getpid()}))
+    ensure_path(cfg)
     env = dict(os.environ)
     if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
         shim = state("shim")
