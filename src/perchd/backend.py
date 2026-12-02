@@ -212,8 +212,13 @@ class HcBackend:
     name = "hc"
     TRIES = 8  # rpc.rs `update`: CAS retries on a version conflict
 
-    def __init__(self, cmd="hc"):
+    CLIENTS = ("auto", "hc-tui", "herdr-app", "attach")
+
+    def __init__(self, cmd="hc", app_cmd="herdr-app", client="auto"):
         self.cmd = shlex.split(cmd)
+        self.app_cmd = shlex.split(app_cmd)
+        self.client_setting = client if client in self.CLIENTS else "auto"
+        self._app_seen = (0.0, False)  # (monotonic time, a herdr app window answers)
 
     def conn(self):
         return Conn(self.cmd)
@@ -265,6 +270,120 @@ class HcBackend:
                                   capture_output=True, timeout=2).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
+
+    # ------------------------------------------------------------ which client shows the jump
+    def app_running(self):
+        """Whether a herdr app window answers on this machine (`herdr-app status`, cached for 5 s)."""
+        t, ok = self._app_seen
+        if time.monotonic() - t < 5:
+            return ok
+        try:
+            ok = subprocess.run([*self.app_cmd, "status"], capture_output=True, timeout=3,
+                                stdin=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        self._app_seen = (time.monotonic(), ok)
+        return ok
+
+    def client(self, popup=False):
+        """Client Enter acts on: 'hc-tui', 'herdr-app' or 'attach'.
+
+        hosts.toml `client` forces one. `auto`: hc-tui when it runs (or in popup mode), else the herdr app
+        when its window runs, else attach in place.
+        """
+        if self.client_setting != "auto":
+            return self.client_setting
+        if popup or self.hc_tui_running():
+            return "hc-tui"
+        return "herdr-app" if self.app_running() else "attach"
+
+    # ------------------------------------------------------------ herdr app (steered through its CLI)
+    async def _app(self, *args):
+        """Run `herdr-app do ...`; return its JSON answer (a dict, empty when it printed none)."""
+        argv = [*self.app_cmd, "do", *args]
+        p = None
+        try:
+            p = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
+                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            PROCS.add(p)
+            out, err = await asyncio.wait_for(p.communicate(), 30)
+        except (OSError, asyncio.TimeoutError) as e:
+            _log(argv, None, str(e))
+            raise BackendError(f"herdr-app {args[0]}: {e or 'timeout'}") from e
+        finally:
+            if p:
+                PROCS.discard(p)
+        text = out.decode(errors="replace")
+        _log(argv, p.returncode, text + err.decode(errors="replace"))
+        try:
+            res = json.loads(text) if text.strip() else {}
+        except ValueError:
+            res = {}
+        if p.returncode != 0 or (isinstance(res, dict) and res.get("error")):
+            msg = res.get("error") if isinstance(res, dict) and res.get("error") else (err or out).decode(errors="replace")
+            raise BackendError(f"herdr-app {args[0]}: {str(msg).strip()[:200] or f'exit {p.returncode}'}")
+        return res if isinstance(res, dict) else {}
+
+    @staticmethod
+    def _qualify(machine, ident):
+        """Id as the app CLI spells it: remote ids carry a `machine/` prefix, local ones none."""
+        ident = ident or ""
+        return f"{machine}/{ident}" if machine and ident and "/" not in ident else ident
+
+    @staticmethod
+    def _unqualify(ident):
+        """Id as the core labels it (without the app's `machine/` prefix)."""
+        return (ident or "").rsplit("/", 1)[-1]
+
+    async def app_focus(self, address):
+        """Show terminal `address` in the herdr app: pane.focus, else agent.focus (a terminal without a pane)."""
+        try:
+            await self._app("pane.focus", "--terminal", address)
+        except BackendError as e:
+            try:
+                await self._app("agent.focus", "--terminal", address)
+            except BackendError:
+                raise e from None
+
+    async def app_space(self, machine, folder, prefer=None):
+        """Id (as in the app's document, no machine prefix) of the app space for `folder` on `machine`.
+
+        `prefer` (the raw space of the folder's live terminals) wins when the app has that space, then a
+        space whose folder is `folder`; None when there is none.
+        """
+        async with self.conn() as c:
+            r = await c.call("doc.get", {"name": "herdr-app", **({"on": machine} if machine else {})}, timeout=4)
+        spaces = ((r or {}).get("value") or {}).get("spaces") or []
+        ids = [x.get("id") for x in spaces]
+        if prefer and prefer in ids:
+            return prefer
+        norm = folder.rstrip("/")
+        return next((x["id"] for x in spaces if (x.get("folder") or "").rstrip("/") == norm), None)
+
+    async def app_open_tab(self, machine, space, cwd, argv, name=""):
+        """Run argv in a new, focused tab of app space `space` (`tab.new`); return the new terminal's address."""
+        args = ["tab.new", "--space", self._qualify(machine, space), "--folder", cwd, "--argv", json.dumps(list(argv)),
+                "--focus", "true"]
+        res = await self._app(*args, *(["--name", name] if name else []))
+        return self._answer_addr(machine, res)
+
+    async def app_new_space(self, machine, cwd, argv, name=""):
+        """Run argv in a new, focused space with one tab (`space.new`); return (address, space id)."""
+        args = ["space.new", "--folder", cwd, "--argv", json.dumps(list(argv)), "--focus", "true"]
+        if name:
+            args += ["--name", name]
+        if machine:
+            args += ["--machine", machine]
+        res = await self._app(*args)
+        return self._answer_addr(machine, res), self._unqualify(str(res.get("space") or "")) or None
+
+    def _answer_addr(self, machine, res):
+        t = res.get("terminal")
+        t = t.get("address") or t.get("id") if isinstance(t, dict) else t
+        if not t:
+            raise BackendError(f"herdr-app returned no terminal: {json.dumps(res)[:200]}")
+        t = str(t)
+        return f"{machine}/{t}" if machine and "/" not in t else t
 
     # ------------------------------------------------------------ document writes
     async def _update(self, c, apply):

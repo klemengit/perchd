@@ -7,10 +7,10 @@ Claude sessions in the last 14 days, and remembered folders seen in that time
 (state/hub.json); `H` shows the older and forgotten ones too.
 
 Screens: Projects (home) > Project, and Projects > Budget / Accounts.
-With hc-tui running, Enter acts on hc-tui's view: a live session is focused;
+With hc-tui running (or the herdr app, see hosts.toml `client`), Enter acts on its view: a live session is focused;
 a past or new one opens as a new tab of the space holding most of the
 folder's live terminals, else of the space it last opened in, else of a new
-space named after the folder. Without hc-tui, the hub attaches in place. `--popup` is for an hc-tui popup key: a successful
+space named after the folder. Without either, the hub attaches in place. `--popup` is for an hc-tui popup key: a successful
 Enter closes the hub. q closes it from any screen (except while typing in a text field), Esc only cancels,
 and h / ← / Backspace go back.
 
@@ -45,7 +45,7 @@ from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLY
 
 
 HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
-                "projects_dir": "~/projects", "recent_days": 14,
+                "herdr_app_cmd": "herdr-app", "client": "auto", "projects_dir": "~/projects", "recent_days": 14,
                 "sync_cmd": "rsync -a {path}/ {host}:{target}/"}
 
 
@@ -1193,7 +1193,7 @@ class AutorunApp(App):
         self.popup = popup
         cfg = load_hosts()
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
-        self.backend = hc.HcBackend(cfg["hc_cmd"])
+        self.backend = hc.HcBackend(cfg["hc_cmd"], cfg["herdr_app_cmd"], cfg["client"])
         self.view_settings(cfg)
         self.data = {h: {"status": None, "ok": None, "error": None} for h in self.hosts}
         self.summ: dict = {}      # host -> {project: {tokens_today, last_activity, sessions}}
@@ -1743,12 +1743,11 @@ class AutorunApp(App):
         self.push_screen(ProjectScreen(key))
 
     def jump(self, key, live=None, argv=None):
-        """Show a session in hc-tui, or attach in place when no hc-tui runs.
+        """Show a session in the client (hc-tui or the herdr app), or attach in place when none runs.
 
-        With hc-tui: a live session is focused (its space and tab); a new or
-        resumed one opens as a new tab (see target_space) or in a new space
-        named after the folder. In popup mode the hub then exits so the popup
-        closes.
+        With a client (hosts.toml `client`, default: hc-tui if it runs, else the herdr app): a live session
+        is focused (its space and tab); a new or resumed one opens as a new tab (see target_space) or in a
+        new space named after the folder. In popup mode the hub then exits so the popup closes.
         """
         f = self.mem["folders"][key]
         if argv and "--resume" in argv:  # never resume a session that is live somewhere: show that one
@@ -1759,18 +1758,31 @@ class AutorunApp(App):
         async def go():
             b = self.backend
             try:
-                if not (self.popup or b.hc_tui_running()):
+                client = await asyncio.to_thread(b.client, self.popup)
+                if client == "attach":
                     addr = live["target"] if live else await b.open(f["machine"], f["path"], argv)
                     return self.attach(addr)
+                name = "~" if hc.is_home(f["path"]) else f["name"]
                 if live:
-                    await b.focus(live["target"])
-                    msg = f"focused {live['target']} in hc-tui"
+                    if client == "herdr-app":
+                        await b.app_focus(live["target"])
+                    else:
+                        await b.focus(live["target"])
+                    msg = f"focused {live['target']} in {client}"
+                elif client == "herdr-app":
+                    space = await b.app_space(f["machine"], f["path"], self.target_space(key))
+                    if space:
+                        addr = await b.app_open_tab(f["machine"], space, f["path"], argv, name)
+                        f["last_space"] = space
+                        msg = f"opened {addr} in a new tab"
+                    else:
+                        addr, f["last_space"] = await b.app_new_space(f["machine"], f["path"], argv, name)
+                        msg = f"opened {addr} in a new space {name}"
                 elif space := self.target_space(key):
                     addr = await b.open_tab(f["machine"], space, f["path"], argv)
                     f["last_space"] = space
                     msg = f"opened {addr} in a new tab"
                 else:
-                    name = "~" if hc.is_home(f["path"]) else f["name"]
                     addr, f["last_space"] = await b.new_space(f["machine"], f["path"], argv, name)
                     msg = f"opened {addr} in a new space {name}"
                 self.save_mem()
@@ -2117,8 +2129,9 @@ class AutorunApp(App):
         except Exception as e:
             return self.notify(f"config has an error: {e}", severity="error", timeout=10)
         self.view_settings(cfg)
-        if cfg["hosts"] != self.hosts or cfg["remote_cmd"] != self.remote_cmd or shlex.split(cfg["hc_cmd"]) != self.backend.cmd:
-            self.notify("hosts, remote_cmd and hc_cmd take effect when the hub is opened again")
+        if cfg["hosts"] != self.hosts or cfg["remote_cmd"] != self.remote_cmd or shlex.split(cfg["hc_cmd"]) != self.backend.cmd \
+                or shlex.split(cfg["herdr_app_cmd"]) != self.backend.app_cmd or cfg["client"] != self.backend.client_setting:
+            self.notify("hosts, remote_cmd, hc_cmd, herdr_app_cmd and client take effect when the hub is opened again")
         self.notify("config reloaded (config.toml is this machine's; s changes the settings on all machines)")
         self.action_refresh()
 

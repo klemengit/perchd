@@ -62,6 +62,8 @@ and path. The priority and autorun columns show only for marked folders.
 hosts = ["local", "server1", "server2"]   # "local" = run perchd here without SSH
 remote_cmd = "~/.local/bin/perchd"        # optional
 hc_cmd = "hc"                             # optional: the hc (herdr-core) command
+herdr_app_cmd = "herdr-app"               # optional: the herdr app CLI
+client = "auto"                           # optional: what Enter acts on (see Opening sessions)
 ```
 
 The other hub settings (`projects_dir`, `recent_days`,
@@ -127,7 +129,30 @@ field kept); hc-tui follows the new focus. A new terminal gets the labels
 write the document is saved to `hc-doc-backups/` in the state dir (the last 20
 are kept).
 
-Without hc-tui, Enter on a live session runs `hc attach ADDRESS` in the hub's
+### The herdr app
+
+The herdr app (`herdr-app`) runs on the same core. With `client = "herdr-app"`,
+or `auto` when no hc-tui runs and `herdr-app status` answers (checked at most
+every 5 s), Enter uses the app's CLI instead of the layout document; the table
+above applies, with the app's spaces. `client = "hc-tui"` or `"attach"` forces
+one way; `auto` picks hc-tui (also in `--popup`), then the app, then attach.
+The hub never writes the app's document. It reads it (`herdr-app` document of
+the machine) only to find the space: the space the folder's live terminals
+belong to if the app has it, else the first space whose folder is the
+folder. Commands (`--space`, `--folder`, `--argv` as for the session, remote
+ids carry a `MACHINE/` prefix; `--name` is the folder name):
+
+| Action | Command |
+|---|---|
+| live session | `herdr-app do pane.focus --terminal ADDRESS` (if that fails, `agent.focus --terminal ADDRESS`) |
+| new or resumed, space found | `herdr-app do tab.new --space [MACHINE/]SPACE --folder PATH --argv '[...]' --focus true --name NAME` |
+| no space | `herdr-app do space.new --folder PATH --argv '[...]' --focus true --name NAME [--machine MACHINE]` |
+
+`ADDRESS` is the terminal address as `hc` shows it (`t7`, `server1/t7`).
+`HERDR_APP_HOME` in the hub's environment selects the app window. Every call
+and its answer go to `hc.log`.
+
+Without a client, Enter on a live session runs `hc attach ADDRESS` in the hub's
 terminal; the hub's screen is suspended and `ctrl+\` returns to it. A past
 session and `n` start a new terminal with `hc run --bg --json --no-parent
 --outlive-parent --cwd PATH [--on MACHINE] -- COMMAND` and attach to it.
@@ -429,6 +454,10 @@ values shown are the defaults unless marked "example".
 
 # remote_cmd = "~/.local/bin/perchd"            # perchd on the other machines
 # hc_cmd = "hc"                                 # the herdr-core CLI
+# herdr_app_cmd = "herdr-app"                   # the herdr app CLI (Enter steers its window)
+# client = "auto"                               # what Enter acts on: "auto" (hc-tui if it runs, else the
+#                                               # herdr app if its window runs, else attach), "hc-tui",
+#                                               # "herdr-app" or "attach" (in place, no client)
 
 # projects_dir = "~/projects"                   # default parent folder when an inbox session becomes a project
 # recent_days = 14                              # closed folders and inbox sessions older than this are folded

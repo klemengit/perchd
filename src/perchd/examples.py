@@ -61,6 +61,10 @@ HOSTS = '''\
 
 # remote_cmd = "~/.local/bin/perchd"            # perchd on the other machines
 # hc_cmd = "hc"                                 # the herdr-core CLI
+# herdr_app_cmd = "herdr-app"                   # the herdr app CLI (Enter steers its window)
+# client = "auto"                               # what Enter acts on: "auto" (hc-tui if it runs, else the
+#                                               # herdr app if its window runs, else attach), "hc-tui",
+#                                               # "herdr-app" or "attach" (in place, no client)
 
 # projects_dir = "~/projects"                   # default parent folder when an inbox session becomes a project
 # recent_days = 14                              # closed folders and inbox sessions older than this are folded

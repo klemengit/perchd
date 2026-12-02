@@ -21,8 +21,8 @@ perchd in the background on each machine. Say it as "perched".
   from the transcripts on each machine.
 - **Conversation preview.** Your prompts, a short line of tool calls per turn
   and the start of each reply, for live and past sessions.
-- **Enter jumps.** A live session gets the focus in hc-tui. A past one resumes
-  in a new tab. Without hc-tui, the hub attaches in place.
+- **Enter jumps.** A live session gets the focus in hc-tui or the herdr app. A
+  past one resumes in a new tab. Without either, the hub attaches in place.
 - **Move sessions** to another folder, also to another machine. The transcript
   moves with its subagent files, and a backup stays behind.
 - **Inbox** for loose one-off questions, with a suggested project per session
@@ -41,8 +41,8 @@ perchd in the background on each machine. Say it as "perched".
 
 Optional:
 
-- **herdr-core (`hc`) and hc-tui**: live sessions, and opening or resuming a
-  session from the hub. Without them the hub still lists folders and past
+- **herdr-core (`hc`) and hc-tui or the herdr app**: live sessions, and opening
+  or resuming a session from the hub (`client` in hosts.toml picks the app). Without them the hub still lists folders and past
   sessions, and autorun works.
 - **cswap (claude-swap)**: needed for autorun and the budget and accounts
   screens, also with a single account.
