@@ -426,7 +426,6 @@ class HomeScreen(InboxRows, Screen):
     def on_mount(self):
         self.rows: list[str] = []
         self.query_one("#filter").display = False
-        self.query_one("#projbox").border_title = "projects (folders)"
         try:  # the last machine filter, kept across popup openings
             m = json.loads(core.state("hub_view.json").read_text()).get("machine")
             self.machine = m if m in self.app.hosts else None
@@ -535,7 +534,7 @@ class HomeScreen(InboxRows, Screen):
         extra = ([f"[bold {AMBER}]only {', '.join(machines) or 'no machine'} (0 shows all)[/]"]
                  if machines is not None else []) + (["closed only"] if self.only_closed else [])
         box = self.query_one("#projbox")
-        box.border_title = " · ".join(["projects", *extra]) if extra else "projects (folders)"
+        box.border_title = " · ".join(extra)  # only while a filter is on
         box.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
                              "no project folders yet" if not self.rows else
                              f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
