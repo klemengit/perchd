@@ -522,7 +522,8 @@ class HomeScreen(InboxRows, Screen):
             if not sp["visible"] and not self.show_all:
                 hidden += 1
                 continue
-            live = sp.get("agents") is not None
+            run = sp.get("autorun")
+            live = sp.get("agents") is not None or bool(run)
             if self.only_closed and live:
                 continue
             if machines is not None and host_of(sp["machine"]) not in machines:
@@ -536,7 +537,7 @@ class HomeScreen(InboxRows, Screen):
             gone = "forgotten" if sp.get("forgotten") else "closed"
             cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
                      Text(sp["machine"] or "local", dim or CYAN),
-                     (live_text(sp["agents"]) if sp["agents"] else Text("shell only", DIM)) if live else Text(gone, DIM),
+                     self.live_cell(sp["agents"], run) if live else Text(gone, DIM),
                      Text("now" if live else ago(sp.get("seen")), DIM),
                      Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
                      (bar(p["priority"], 100, 6, color=MAGENTA).append(f" {p['priority']:>3}", FG)
@@ -563,6 +564,14 @@ class HomeScreen(InboxRows, Screen):
                              "no project folders yet" if not self.rows else
                              f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
         self.query_one(KeyBar).sync()
+
+    @staticmethod
+    def live_cell(agents, run):
+        """Live column: the hc agents, then the autorun run in blue."""
+        t = live_text(agents) if agents else Text("" if run else "shell only", DIM)
+        if run:
+            t.append(" · autorun" if agents else "autorun working", BLUE)
+        return t
 
     def space(self):
         t = self.query_one(DataTable)
@@ -798,7 +807,7 @@ class ProjectScreen(Screen):
         k += [("h ⌫", "back"), ("n", "new session")]
         if r and "live" in r and r["live"]["state"] == "idle":
             k.append(("K", "kill"))
-        if r:
+        if r and "run" not in r:
             k += [("N", "note"), ("M", "move")]
         if r and "live" in r:
             k.append(("v", "conversation" if self.raw else "screen"))
@@ -909,6 +918,11 @@ class ProjectScreen(Screen):
             if s["id"] not in live_ids and s["id"] in everywhere:
                 agents.append(everywhere[s["id"]])
                 live_ids.add(s["id"])
+        run = self.app.autorun_of(sp)
+        if run and run.get("session_id"):
+            what = Text("working", FG).append(f" · started {(run.get('started') or '')[11:16]}", DIM)
+            t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), what, Text("-", DIM), Text(""))
+            self.rows.append({"key": "run:" + run["session_id"], "run": run})
         for a in agents:
             what = Text(a.get("title") or a["agent"], FG).append(f"  {a['target']}", CYAN)
             if notes.get(a.get("session_id")):
@@ -919,7 +933,7 @@ class ProjectScreen(Screen):
                       Text("now", DIM), what, Text("-", DIM), Text(""))
             self.rows.append({"key": "live:" + a["target"], "live": a})
         for s in past or []:
-            if s["id"] in live_ids:
+            if s["id"] in live_ids or run and s["id"] == run.get("session_id"):
                 continue
             what = Text(s.get("title") or s["prompt"], FG)  # the first prompt is in the preview
             if notes.get(s["id"]):
@@ -982,7 +996,9 @@ class ProjectScreen(Screen):
             self.call_after_refresh(pv.scroll_end, animate=False)
         else:
             box.update(Text("loading...", DIM))
-        if "live" in r:
+        if "run" in r:
+            pv.border_title = f"autorun conversation {r['run']['session_id'][:8]}  ·  refreshes with the hub"
+        elif "live" in r:
             pv.border_title = ("live: terminal screen" if raw else "live: conversation") + \
                 (f"  ·  v {'conversation' if raw else 'screen'}" if r["live"].get("session_id") else "")
         else:
@@ -1009,9 +1025,10 @@ class ProjectScreen(Screen):
                 text = await self.app.backend.read(r["live"]["target"], 20)
                 out = Text(text.rstrip() or "(empty)")
             else:
-                ref = r["live"]["session_id"] if "live" in r else r["past"]["file"]
+                ref = r["live"]["session_id"] if "live" in r else r["run"]["session_id"] if "run" in r else r["past"]["file"]
                 res, err = await self.app.conversation(self.sp["machine"], ref)
-                out = conv_text(res["items"], plain) if res else Text(err[-300:], RED)
+                out = (conv_text(res["items"], plain) if res else
+                       Text("no output yet", DIM) if "run" in r and "not found" in err else Text(err[-300:], RED))
         except hc.BackendError as e:
             out = Text(str(e), RED)
         self.previews[(r["key"], raw)] = out
@@ -1033,6 +1050,8 @@ class ProjectScreen(Screen):
 
     def action_jump(self):
         r = self.selected()
+        if r and "run" in r:  # resuming a running session would fork it
+            return self.app.notify("this autorun run is still going")
         if r:
             self.app.jump(self.key, r.get("live"), None if "live" in r else self.command(r["past"]))
 
@@ -1051,13 +1070,15 @@ class ProjectScreen(Screen):
 
     def action_note(self):
         r = self.selected()
-        if r:
+        if r and "run" not in r:
             sid = r["live"].get("session_id") if "live" in r else r["past"]["id"]
             self.app.edit_note(sid, self.refresh_view)
 
     def action_move(self):
         """M: move the selected session to another project folder, on this or another machine."""
         r = self.selected()
+        if r and "run" in r:
+            return self.app.notify("this autorun run is still going", severity="warning")
         if r:
             self.app.move_flow(self.key, r.get("live"), r.get("past"))
 
@@ -1426,17 +1447,25 @@ class AutorunApp(App):
             else:
                 vis = (_ts(seen) >= cutoff and not (f.get("forgotten") and _ts(f["forgotten"]) >= _ts(seen))
                        and (bool(f.get("last_activity")) or not hc.is_home(f["path"])))
-            out.append({**f, "seen": seen, "visible": vis, "agents": live["agents"] if live else None,
-                        "forgotten": None if live or vis else f.get("forgotten")})
+            run = self.autorun_of(f)
+            out.append({**f, "seen": seen, "visible": vis or bool(run), "agents": live["agents"] if live else None,
+                        "autorun": run, "forgotten": None if live or vis or run else f.get("forgotten")})
 
         def rank(s):
             # inside each group: the newest session activity first, folders without a session last
             ag, act = s["agents"], -_ts(s.get("last_activity"))
-            if ag is None:
+            if ag is None and not s["autorun"]:
                 return (4, act, -_ts(s["seen"]), s["name"].lower())
-            st = {a["state"] for a in ag}
-            return (0 if "waiting" in st else 1 if "working" in st else 2 if ag else 3, act, 0, s["name"].lower())
+            st = {a["state"] for a in ag or []}  # a running autorun counts as working
+            return (0 if "waiting" in st else 1 if "working" in st or s["autorun"] else 2 if ag else 3,
+                    act, 0, s["name"].lower())
         return sorted(out, key=rank)
+
+    def autorun_of(self, sp):
+        """The running autorun record (running.json) when it works on this folder's project, else None."""
+        h, p = self.marked(sp)
+        r = (self.data[h]["status"] or {}).get("running") if p and h in self.online() else None
+        return r if r and r.get("project") == p["name"] else None  # status is per host, so the host matches
 
     def marked(self, sp):
         """(host, autorun project) registered for this space's path on its machine, or (None, None)."""

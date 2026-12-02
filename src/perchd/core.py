@@ -19,6 +19,7 @@ import signal
 import subprocess
 import time
 import tomllib
+import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -582,9 +583,10 @@ def run_project(cfg, acc, name, manual=False):
     except BlockingIOError:
         return print("already running")
     start = now(cfg)
+    sid = str(uuid.uuid4())  # known up front, so the hub can show the run's conversation while it works
     state("running.json").write_text(json.dumps(
         {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
-         "host": cfg.get("host_name"), "pid": os.getpid()}))
+         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid}))
     ensure_path(cfg)
     env = dict(os.environ)
     if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
@@ -596,7 +598,7 @@ def run_project(cfg, acc, name, manual=False):
     prompt = (p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).replace("{roadmap}", p["roadmap"])
     limit = ["timeout", f"{cfg['max_minutes']}m"] if float(cfg["max_minutes"] or 0) > 0 else []
     cmd = ["nice", "-n", "10", *limit, cfg["cswap_cmd"], "run",
-           num, "--", "-p", prompt, "--output-format", "json", *p["claude_args"]]
+           num, "--", "-p", prompt, "--session-id", sid, "--output-format", "json", *p["claude_args"]]
     log = state("logs", name, start.strftime("%Y%m%dT%H%M%S") + ".json")
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out, open(log.with_suffix(".err"), "w") as err:
@@ -618,7 +620,7 @@ def run_project(cfg, acc, name, manual=False):
            "d7_before": acc["d7"], "d7_after": after.get("d7"), "h5_before": acc["h5"],
            "h5_after": after.get("h5"), "summary": str(res.get("result", ""))[:300],
            "cost": res.get("total_cost_usd", res.get("cost_usd")), "log": str(log),
-           "session_id": res.get("session_id"), "stopped": stopped,
+           "session_id": res.get("session_id") or sid, "stopped": stopped,
            "blocked": blocked(p)}
     append(state("runs.jsonl"), rec)
     state("running.json").unlink(missing_ok=True)
