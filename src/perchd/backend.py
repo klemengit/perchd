@@ -171,7 +171,7 @@ def folder_key(machine, path):
 
 
 def folders_of(snap, root_of):
-    """Live project folders on every machine: [{key, machine, path, name, agents, terminals, spaces}].
+    """Live project folders on every machine: [{key, machine, path, name, agents, shells (addresses of terminals without an agent), terminals, spaces}].
 
     A terminal belongs to the folder `root_of(machine, term_cwd(t))` (the git
     root on that machine, or the cwd), whatever hc-tui space it sits in or
@@ -195,7 +195,8 @@ def folders_of(snap, root_of):
         spaces = Counter(r for t in ts if (r := (t.get("labels") or {}).get("herdr.space")) is not None)
         out.append({"key": folder_key(machine, root), "machine": machine, "path": root,
                     "name": "~ (home)" if is_home(root) else root.rstrip("/").rsplit("/", 1)[-1] or root,
-                    "agents": [a for a in map(agent_of, ts) if a], "terminals": len(ts), "spaces": dict(spaces)})
+                    "agents": [a for a in map(agent_of, ts) if a],
+                    "shells": [t["address"] for t in ts if not agent_of(t)], "terminals": len(ts), "spaces": dict(spaces)})
     return out
 
 

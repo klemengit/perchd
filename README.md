@@ -198,7 +198,7 @@ reads them there.
 ## Hub keys
 
 The same key does the same thing on every screen. Lists use vim keys: j / k
-(or ↓ / ↑) move, l (or → or Enter) opens, h (or ← or Backspace) goes back; h
+(or ↓ / ↑) move, l (or → or Enter) opens (on a project, Enter opens its latest session and l the list), h (or ← or Backspace) goes back; h
 does nothing on the home screen. Letters typed into a text field, form or
 filter always type. q closes the hub from any screen, also from a dialog or
 form; in a text field it types a q, so press Esc first. Esc only cancels (a
@@ -217,7 +217,8 @@ question in the key bar: y yes · n (or Esc) no.
 
 | Projects (home) | |
 |---|---|
-| l, →, Enter | open the folder |
+| Enter | open the latest session: focus a live agent (waiting, then working, then idle), else a live terminal, else resume the newest past session in a new tab; a folder with no session opens the list |
+| l, → | open the folder (its session list) |
 | / | filter by name or path (Esc clears it) |
 | i | open the inbox screen (also a click on the inbox line) |
 | o | only closed folders (no live terminal) / all; combines with / |

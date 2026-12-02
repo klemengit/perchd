@@ -359,7 +359,7 @@ class HomeScreen(InboxRows, Screen):
         Binding("o", "only_closed", "only closed"), Binding("e", "app.project_form", "edit"),
         Binding("i", "inbox", "inbox"),
         Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
-        Binding("l,right", "open", show=False),
+        Binding("l,right", "sessions", show=False),
         Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
         Binding("r", "app.run_now", "run"), Binding("b", "app.budget", "budget"), Binding("c", "app.accounts", "accounts"),
         Binding("s", "app.settings", "settings"), Binding("S", "app.edit_config", show=False),
@@ -378,7 +378,11 @@ class HomeScreen(InboxRows, Screen):
         sp = self.space()
         _, p = self.app.marked(sp) if sp else (None, None)
         ib = self.inbox_cur()
-        k = [("j k", "move"), ("l ⏎", "open")] if sp or ib else []
+        k = [("j k", "move")] if sp or ib else []
+        if sp:
+            k += [("⏎", "latest"), ("l", "sessions")]
+        elif ib:
+            k.append(("l ⏎", "open"))
         if ib:
             k += self.inbox_keys(ib)
         k += [("i", "inbox"), ("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
@@ -561,8 +565,18 @@ class HomeScreen(InboxRows, Screen):
         return self.app.marked(sp) if sp else (None, None)
 
     def action_open(self):
+        """Enter: the folder's latest session (see AutorunApp.open_latest); an inbox row opens as before."""
         if self.query_one("#filter").has_focus:
             return self.query_one(DataTable).focus()
+        sp = self.space()
+        if sp:
+            return self.app.open_latest(sp["key"])
+        r = self.inbox_cur()
+        if r:
+            self.open_inbox(r)
+
+    def action_sessions(self):
+        """l, right: the folder's session list; an inbox row opens as before."""
         sp = self.space()
         if sp:
             return self.app.push_screen(ProjectScreen(sp["key"]))
@@ -810,22 +824,9 @@ class ProjectScreen(Screen):
     async def load(self):
         """Fetch past sessions of this folder from its machine (parsed there, cached by mtime)."""
         sp = self.sp
-        h = host_of(sp["machine"])
         t = self.query_one(DataTable)
-        if h not in self.app.hosts or self.app.data[h]["ok"] is False:
-            self.app.past[self.key] = []
-            why = dict(self.app.host_problems()).get(h, "not in hosts.toml")
-            t.border_subtitle = f"past sessions on {h}: {why}"
-            return self.refresh_view()
-        t.border_subtitle = ""
-        ok, out = await self.app.call(h, "sessions", "--json", sp["path"], timeout=60)
-        if ok:
-            try:
-                self.app.past[self.key] = json.loads(out)
-            except ValueError:
-                pass
-        else:
-            self.app.notify(f"sessions on {h}: {out.strip()[-160:]}", severity="error")
+        why = await self.app.fetch_past(self.key)
+        t.border_subtitle = f"past sessions on {host_of(sp['machine'])}: {why}" if why else ""
         self.refresh_view()
 
     def action_reload(self):
@@ -1688,6 +1689,55 @@ class AutorunApp(App):
             return max(lf["spaces"], key=lf["spaces"].get)
         last = f.get("last_space")
         return last if last and (f["machine"], last) in self.spaces else None
+
+    async def fetch_past(self, key):
+        """Fetch the past sessions of folder `key` from its machine into self.past.
+
+        Returns None on success, else a short reason (the machine is down, or the call failed).
+        """
+        sp = self.mem["folders"][key]
+        h = host_of(sp["machine"])
+        if h not in self.hosts or self.data[h]["ok"] is False:
+            self.past[key] = []
+            return dict(self.host_problems()).get(h, "not in hosts.toml")
+        ok, out = await self.call(h, "sessions", "--json", sp["path"], timeout=60)
+        if ok:
+            try:
+                self.past[key] = json.loads(out)
+            except ValueError:
+                pass
+            return None
+        self.notify(f"sessions on {h}: {out.strip()[-160:]}", severity="error")
+        return out.strip()[-160:]
+
+    def open_latest(self, key):
+        """Enter on a project: focus its best live agent (waiting, then working, then idle), else a live
+        terminal without an agent, else resume its newest past session; no session at all opens the list."""
+        lf = self.live.get(key) or {}
+        agents = lf.get("agents") or []
+        if agents:
+            order = {"waiting": 0, "working": 1, "idle": 2}
+            a = min(agents, key=lambda x: order.get(x["state"], 3))  # min keeps the first of equals
+            return self.jump(key, a)
+        if lf.get("shells"):
+            return self.jump(key, {"target": lf["shells"][0]})
+        if key in self.past:
+            return self.resume_newest(key)
+        self.notify("opening latest session...")
+
+        async def go():
+            why = await self.fetch_past(key)
+            if key in self.past:
+                self.resume_newest(key)
+            elif why:
+                self.notify(f"no past sessions: {why}", severity="error")
+        self.run_worker(go(), group="latest", exclusive=True)
+
+    def resume_newest(self, key):
+        past = self.past.get(key) or []
+        if past:
+            return self.jump(key, None, self.session_argv(key, past[0]))
+        self.push_screen(ProjectScreen(key))
 
     def jump(self, key, live=None, argv=None):
         """Show a session in hc-tui, or attach in place when no hc-tui runs.
