@@ -187,6 +187,8 @@ class HomeScreen(Screen):
             k.append(("M", "move"))
             if ib["live"] and ib["live"]["state"] == "idle":
                 k.append(("K", "kill"))
+            if not ib["live"]:
+                k.append(("x", "unhide" if ib["sid"] in self.app.mem["done"] else "done (hide)"))
         k += [("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
         if len(self.app.hosts) > 1:
             k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
@@ -279,7 +281,7 @@ class HomeScreen(Screen):
                 continue
             if q and not any(q in (x or "").lower() for x in (r["title"], r["prompt"], r["note"])):
                 continue
-            if not r["live"] and _ts(r["seen"]) < cutoff and not self.show_all:
+            if not r["live"] and (_ts(r["seen"]) < cutoff or r["sid"] in app.mem["done"]) and not self.show_all:
                 older += 1
                 continue
             ib.append(r)
@@ -494,6 +496,9 @@ class HomeScreen(Screen):
             self.refresh_view()
 
     def action_forget(self):
+        r = self.inbox_cur()
+        if r:
+            return self.inbox_done(r)
         sp = self.space()
         if not sp:
             return
@@ -503,6 +508,20 @@ class HomeScreen(Screen):
         sp["forgotten"] = now_iso()
         self.app.save_mem()
         self.app.notify(f"forgot {sp['name']} (it comes back with a new session there; H shows it)")
+        self.refresh_view()
+
+
+    def inbox_done(self, r):
+        """x on an inbox row: hide a closed session from the inbox (H shows it, x again brings it back)."""
+        done = self.app.mem["done"]
+        if r["live"]:
+            return self.app.notify("this session is still running; K kills it first", severity="warning")
+        if done.pop(r["sid"], None):
+            self.app.notify(f"back in the inbox: {r['title'] or r['sid'][:8]}")
+        else:
+            done[r["sid"]] = now_iso()
+            self.app.notify(f"done: {r['title'] or r['sid'][:8]} (H shows it, x brings it back)")
+        self.app.save_mem()
         self.refresh_view()
 
 
@@ -1007,12 +1026,13 @@ class AutorunApp(App):
             key = hc.folder_key(sp.get("machine"), root)
             folders[key] = {**folders.get(key, {}), "key": key, "machine": sp.get("machine"), "path": root,
                             "name": folder_name(root), "last_seen": sp.get("last_seen"), "last_space": sp.get("space")}
-        return {"folders": folders, "notes": m.get("notes", {}), "migrated": "spaces" in m}
+        return {"folders": folders, "notes": m.get("notes", {}), "done": m.get("done", {}), "migrated": "spaces" in m}
 
     def save_mem(self):
         p = core.state("hub.json")
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"folders": self.mem["folders"], "notes": self.mem["notes"]}, indent=1))
+        tmp.write_text(json.dumps({"folders": self.mem["folders"], "notes": self.mem["notes"],
+                                   "done": self.mem["done"]}, indent=1))
         tmp.replace(p)
 
     def root_of(self, machine, cwd):
