@@ -29,12 +29,7 @@ export default class Perchd extends View {
           kind: "window", key: "perchd-popup", width: 0.9, height: 0.9,
           layout: { type: "block", content: { terminal: this.address } },
         });
-        // Give perchd the keyboard, a few times while things settle.
-        for (const ms of [0, 100, 250, 500]) {
-          await cx.sleep(ms);
-          if (this.gone) return;
-          if (focused()?.terminal !== this.address) { try { run("pane.focus", { terminal: this.address }); } catch {} }
-        }
+        // The window gives its terminal the keyboard; pane.focus would fail (the terminal has no pane).
         // Wait for it to show up in the core's list, then for it to end.
         const alive = () => terminals().some((t) => t.address === this.address);
         for (let i = 0; i < 20 && !alive(); i++) await cx.sleep(100);
