@@ -930,7 +930,10 @@ class ProjectScreen(Screen):
             run = {**run, "session_id": cands[0]["id"]} if cands else run
         if run and run.get("session_id"):
             what = Text("working", FG).append(f" · started {(run.get('started') or '')[11:16]}", DIM)
-            t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), what, Text("-", DIM), Text(""))
+            ps = next((s for s in past or [] if s["id"] == run["session_id"]), None)  # its transcript so far
+            t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), what,
+                      Text(tokens(ps["tokens"]), FG) if ps else Text("-", DIM),
+                      Text(self.app.acc_label(run["account"])[:4], CYAN) if run.get("account") else Text("-", DIM))
             self.rows.append({"key": "run:" + run["session_id"], "run": run})
         for a in agents:
             what = Text(a.get("title") or a["agent"], FG).append(f"  {a['target']}", CYAN)
