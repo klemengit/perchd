@@ -1,0 +1,520 @@
+"""Scheduler core: config, usage sampling, run decisions and the runner.
+
+Accounts are named by email everywhere (caps, project pins, usage samples,
+runs), because cswap numbers differ per machine. The local cswap number is
+looked up only when `cswap run` starts. Older files keyed by number are read
+with this machine's numbering and rewritten by email (`migrate`).
+
+All days and clock times (the run window, "today", the budget days) are in
+ONE time zone, config `timezone` (default Europe/Ljubljana), on every host:
+servers often run in UTC. Stored times are ISO with their offset.
+"""
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import tomllib
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import tomli_w
+
+DEFAULTS = {
+    "start_time": "17:00", "end_time": "07:00", "daily_cap_pct": 8.0,
+    "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 45, "paused": False,
+    "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "Europe/Ljubljana",
+}
+PROJECT_DEFAULTS = {
+    "roadmap": "ROADMAP.md", "priority": 50, "enabled": True, "paused": False, "archived": False,
+    "claude_args": ["--dangerously-skip-permissions"], "account": "auto",
+}
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+DEFAULT_PROMPT = (
+    "You are running unattended. Read AUTORUN.md if it exists, then the roadmap "
+    "file {roadmap}. Do the next unchecked item only. When it is done and checks "
+    "pass, tick it in the roadmap and commit locally with a short message. Never "
+    "git push. If you are blocked or need a decision from Klemen, write the "
+    "reason to .autorun/BLOCKED and stop."
+)
+CACHE_S = 60
+BOX = re.compile(r"^\s*[-*] \[([ xX])\]", re.M)
+
+
+def dirs():
+    """Return (config_dir, state_dir), relocated under $AUTORUN_HOME if set."""
+    home = os.environ.get("AUTORUN_HOME")
+    if home:
+        return Path(home) / "config", Path(home) / "state"
+    return Path.home() / ".config/autorun", Path.home() / ".local/state/autorun"
+
+
+def state(*parts):
+    """Return a path inside the state dir, creating the dir."""
+    d = dirs()[1]
+    d.mkdir(parents=True, exist_ok=True)
+    return d.joinpath(*parts)
+
+
+def load_config():
+    """Read config.toml merged over the defaults."""
+    p = dirs()[0] / "config.toml"
+    raw = tomllib.loads(p.read_text()) if p.exists() else {}
+    cfg = {**DEFAULTS, **raw}
+    cfg["projects"] = {n: {**PROJECT_DEFAULTS, **v} for n, v in raw.get("projects", {}).items()}
+    return cfg
+
+
+_zone = None
+
+
+def zone(cfg=None):
+    """The time zone of all days and clock times (config `timezone`), never the machine's own."""
+    global _zone
+    if cfg is not None:
+        return ZoneInfo(cfg.get("timezone") or DEFAULTS["timezone"])
+    if _zone is None:
+        _zone = zone(load_config())
+    return _zone
+
+
+def now(cfg=None):
+    """Current time in the configured zone."""
+    return datetime.now(zone(cfg))
+
+
+def day_of(iso, cfg=None):
+    """Date (ISO) of an ISO time in the configured zone."""
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(zone(cfg)).date().isoformat()
+
+
+def save_config(cfg):
+    """Write config.toml, dropping values equal to the defaults."""
+    out = {k: v for k, v in cfg.items() if k != "projects" and DEFAULTS.get(k) != v}
+    out["projects"] = {n: {k: v for k, v in p.items() if PROJECT_DEFAULTS.get(k) != v}
+                       for n, p in cfg["projects"].items()}
+    p = dirs()[0] / "config.toml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(tomli_w.dumps(out))
+
+
+def parse_value(s):
+    """Parse a CLI value as JSON (numbers, booleans, lists), else keep the string."""
+    try:
+        return json.loads(s)
+    except ValueError:
+        return s
+
+
+def jsonl(path, since=None):
+    """Read a JSON-lines file, skipping broken lines (and, with `since`, older usage samples)."""
+    if not path.exists():
+        return []
+    out = []
+    pre = (date.fromisoformat(since) - timedelta(days=1)).isoformat() if since else None
+    for line in path.read_text().splitlines():
+        i = line.find('"ts"') if pre else -1
+        if pre and i >= 0 and line[line.find('"', i + 4) + 1:][:10] < pre:  # skip old lines unparsed
+            continue
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def append(path, rec):
+    """Append one record to a JSON-lines file."""
+    with open(path, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+# ---------------------------------------------------------------- usage
+def sample(cfg, force=False):
+    """Return current usage per account; call cswap at most every CACHE_S seconds.
+
+    A fresh call is appended to usage.jsonl. The result maps the account
+    email to number (this machine's cswap number), alias, h5, h5_reset, d7,
+    d7_reset and expected pace.
+    """
+    cache = state("cswap_cache.json")
+    if not force and cache.exists() and time.time() - cache.stat().st_mtime < CACHE_S:
+        c = json.loads(cache.read_text())
+        if all(not k.isdigit() for k in c):  # an older cache keyed by number is refreshed
+            return c
+    try:
+        out = subprocess.run([cfg["cswap_cmd"], "list", "--json"], capture_output=True,
+                             text=True, timeout=30).stdout
+        data = json.loads(out)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        c = json.loads(cache.read_text()) if cache.exists() else {}
+        return {k: v for k, v in c.items() if not k.isdigit()}
+    accs = {}
+    for a in data.get("accounts", []):
+        u = a.get("usage") or {}
+        h5, d7 = u.get("fiveHour") or {}, u.get("sevenDay") or {}
+        accs[a.get("email") or str(a["number"])] = {
+            "number": str(a["number"]), "email": a.get("email", "?"), "h5": h5.get("pct"), "h5_reset": h5.get("resetsAt"),
+            "d7": d7.get("pct"), "d7_reset": d7.get("resetsAt"), "expected": d7.get("expectedPct"),
+            "alias": a.get("alias", ""), "disabled": bool(a.get("disabled")),
+            "usage_status": a.get("usageStatus", "?"),
+        }
+    cache.write_text(json.dumps(accs))
+    append(state("usage.jsonl"), {"ts": now(cfg).isoformat(timespec="seconds"),
+                                   "acc": {n: {k: v[k] for k in ("h5", "d7", "d7_reset")}
+                                           for n, v in accs.items()}})
+    return accs
+
+
+def num2email():
+    """This machine's cswap number -> email, from the last cswap call."""
+    p = state("cswap_cache.json")
+    try:
+        c = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+    return {v["number"]: k for k, v in c.items() if not k.isdigit() and "number" in v}
+
+
+def by_email(key, n2e=None):
+    """An account key as email: a number is read with this machine's numbering."""
+    key = str(key)
+    if key == "auto" or not key.isdigit():
+        return key
+    return (n2e if n2e is not None else num2email()).get(key, key)
+
+
+def migrate(cfg, accs):
+    """Rewrite caps and project pins keyed by cswap number to emails (this machine's numbering).
+
+    Returns True when the config changed (the caller saves it).
+    """
+    n2e = {a["number"]: e for e, a in accs.items()}
+    changed = False
+    for k in [k for k in cfg.get("caps", {}) if k.isdigit() and k in n2e]:
+        cfg["caps"].setdefault(n2e[k], {}).update(cfg["caps"].pop(k))
+        changed = True
+    for p in cfg["projects"].values():
+        a = str(p.get("account", "auto"))
+        if a.isdigit() and a in n2e:
+            p["account"] = n2e[a]
+            changed = True
+    return changed
+
+
+def samples_since(day):
+    """Return usage samples grouped by local date, from date `day` (ISO) on (accounts by email)."""
+    out, n2e = {}, num2email()
+    for s in jsonl(state("usage.jsonl"), since=day):
+        if any(k.isdigit() for k in s["acc"]):
+            s = {**s, "acc": {by_email(k, n2e): v for k, v in s["acc"].items()}}
+        d = day_of(s["ts"])
+        if d >= day:
+            out.setdefault(d, []).append(s)
+    return out
+
+
+def today_samples(t=None):
+    """Return today's usage samples (today in the configured zone)."""
+    day = (t or now()).date().isoformat()
+    return samples_since(day).get(day, [])
+
+
+def _ts(iso):
+    return datetime.fromisoformat(iso).timestamp() if iso else 0.0
+
+
+def spend_today(num, samples):
+    """Today's increase of the account's 7-day %, summed over weekly-reset segments.
+
+    A jump of the 7-day reset time by more than an hour starts a new segment;
+    after a reset the usage starts from 0, so that segment counts from 0.
+    """
+    pts = [s["acc"][num] for s in samples if s["acc"].get(num, {}).get("d7") is not None]
+    if not pts:
+        return 0.0
+    total, base, last, reset = 0.0, pts[0]["d7"], pts[0]["d7"], _ts(pts[0]["d7_reset"])
+    for p in pts[1:]:
+        if abs(_ts(p["d7_reset"]) - reset) > 3600:
+            total += max(0.0, last - base)
+            base, reset = 0.0, _ts(p["d7_reset"])
+        last = p["d7"]
+    return round(total + max(0.0, last - base), 2)
+
+
+# ---------------------------------------------------------------- projects / runs
+def progress(proj):
+    """Return (done, total) roadmap checkboxes."""
+    p = Path(proj["path"]) / proj["roadmap"]
+    boxes = BOX.findall(p.read_text()) if p.exists() else []
+    return sum(b != " " for b in boxes), len(boxes)
+
+
+def blocked(proj):
+    """Return the text of .autorun/BLOCKED, or None."""
+    p = Path(proj["path"]) / ".autorun/BLOCKED"
+    return (p.read_text().strip() or "blocked") if p.exists() else None
+
+
+def runs(project=None, day=None):
+    """Return recorded runs, optionally filtered by project and start date (accounts by email)."""
+    n2e = num2email()
+    return [{**r, "account": by_email(r.get("account", "?"), n2e)} for r in jsonl(state("runs.jsonl"))
+            if (project is None or r["project"] == project) and (day is None or day_of(r["start"]) == day)]
+
+
+def running():
+    """Return the current run record if the run lock is held, else None."""
+    lock = state("run.lock")
+    with open(lock, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return None
+        except BlockingIOError:
+            p = state("running.json")
+            return json.loads(p.read_text()) if p.exists() else {"project": "?"}
+
+
+# ---------------------------------------------------------------- decisions
+def _hm(s):
+    h, m = s.split(":")
+    return int(h) * 60 + int(m)
+
+
+def window(cfg, now):
+    """Return (inside, minutes until the window opens)."""
+    t, a, b = now.hour * 60 + now.minute, _hm(cfg["start_time"]), _hm(cfg["end_time"])
+    inside = a == b or (a <= t < b if a < b else t >= a or t < b)
+    return inside, 0 if inside else (a - t) % 1440
+
+
+def cap_for(cfg, email, day):
+    """Daily cap (% of the weekly quota) of account `email` on date `day`."""
+    return float(cfg.get("caps", {}).get(email, {}).get(DAYS[day.weekday()], cfg["daily_cap_pct"]))
+
+
+def week_start(a):
+    """Local date of the first day of the account's current weekly window, or None."""
+    if not a.get("d7_reset"):
+        return None
+    return (datetime.fromisoformat(a["d7_reset"]) - timedelta(days=7)).astimezone(zone()).date()
+
+
+def account_info(cfg, accs, samples, today=None):
+    """Annotate accounts with today's spend and cap, eligibility and the reason when not."""
+    today = today or now().date()
+    out = []
+    for n, a in sorted(accs.items(), key=lambda x: int(x[1].get("number", 0))):
+        sp, why, cap, ws = spend_today(n, samples), None, cap_for(cfg, n, today), week_start(a)
+        if a.get("disabled"):
+            why = "disabled in cswap"
+        elif a["d7"] is None:
+            why = "no usage data"
+        elif sp >= cap:
+            why = "daily cap reached"
+        elif (a["h5"] or 0) >= cfg["max_5h_pct"]:
+            why = "5h limit"
+        elif a["d7"] >= cfg["max_7d_pct"]:
+            why = "7d limit"
+        out.append({**a, "email": n, "spend_today": sp, "cap": cap, "weekday": DAYS[today.weekday()],
+                    "day_index": (today - ws).days + 1 if ws else None,
+                    "eligible": why is None, "reason": why})
+    return out
+
+
+def budget(cfg, accs, today):
+    """Per account: the 7 days of the current weekly window with cap and actual spend."""
+    out = []
+    for n, a in sorted(accs.items(), key=lambda x: int(x[1].get("number", 0))):
+        ws = week_start(a)
+        if ws is None:
+            continue
+        by_day = samples_since(ws.isoformat())
+        days = []
+        for i in range(7):
+            d = ws + timedelta(days=i)
+            days.append({"day": i + 1, "date": d.isoformat(), "weekday": DAYS[d.weekday()],
+                         "cap": cap_for(cfg, n, d), "today": d == today,
+                         "past": d <= today, "spent": spend_today(n, by_day[d.isoformat()])
+                         if d <= today and d.isoformat() in by_day else None})
+        out.append({"number": a.get("number"), "email": n, "alias": a.get("alias", ""), "days": days,
+                    "cap_sum": round(sum(d["cap"] for d in days), 2), "week_used": a["d7"],
+                    "reset": a["d7_reset"]})
+    return out
+
+
+def pick_account(infos):
+    """Soonest weekly reset first (use it or lose it), then most headroom."""
+    ok = [a for a in infos if a["eligible"]]
+    ok.sort(key=lambda a: (_ts(a["d7_reset"]), a["spend_today"] - a["cap"]))
+    return ok[0] if ok else None
+
+
+def project_state(p):
+    """Return the state of one project, ignoring the global run lock.
+
+    archived and manual (autorun off) projects are never scheduled; manual
+    projects can still be started with run-now.
+    """
+    done, total = progress(p)
+    if p.get("archived"):
+        return "archived"
+    if blocked(p):
+        return "blocked"
+    if not p["enabled"]:
+        return "off"
+    if p["paused"] or p["priority"] <= 0:
+        return "paused"
+    if total and done == total:
+        return "done"
+    return "ready"
+
+
+def ranked_projects(cfg, today):
+    """Ready projects ordered by runs_today / priority (ties: higher priority first)."""
+    cands = [(len(runs(n, today)) / p["priority"], -p["priority"], n)
+             for n, p in cfg["projects"].items() if project_state(p) == "ready"]
+    return [c[2] for c in sorted(cands)]
+
+
+def decide(cfg, accs, now, only=None, ignore_window=False):
+    """Return (account_info or None, project or None, reason) for a tick now."""
+    if cfg["paused"]:
+        return None, None, "paused"
+    if (r := running()):
+        return None, None, f"already running {r.get('project')}"
+    inside, wait = window(cfg, now)
+    if not inside and not ignore_window:
+        return None, None, f"outside window, starts {cfg['start_time']} (in {wait // 60}h {wait % 60}m)"
+    elig = [a for a in account_info(cfg, accs, today_samples(now), now.date()) if a["eligible"]]
+    if not elig:
+        return None, None, "no eligible account (cap or limits reached)"
+    if only:
+        p = cfg["projects"].get(only)
+        st = project_state(p) if p else "unknown"
+        if st not in ("ready", "paused", "off"):
+            return None, None, f"project {only} is {st}"
+        names = [only]
+    else:
+        names = ranked_projects(cfg, now.date().isoformat())
+    if not names:
+        return None, None, "no ready project"
+    why = None
+    for n in names:  # pick the project first, then an eligible account for it
+        want = by_email(cfg["projects"][n]["account"])
+        if want != "auto" and want not in accs:
+            why = why or f"waiting: {n}: account {want} not on this machine"
+            continue
+        acc = pick_account(elig) if want == "auto" else next((a for a in elig if a["email"] == want), None)
+        if acc:
+            return acc, n, f"run {n} as {acc.get('alias') or acc['email']}"
+    return None, None, why or "waiting: pinned account not eligible"
+
+
+# ---------------------------------------------------------------- runner
+def _parse_result(text):
+    """Return the last JSON object line in claude's output (cswap may print first)."""
+    for line in reversed(text.splitlines()):
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                pass
+    return {}
+
+
+def run_project(cfg, acc, name):
+    """Run one session for `name` as account `acc` under the lock; record it."""
+    p, num, email = cfg["projects"][name], acc["number"], acc["email"]  # the cswap number only for `cswap run`
+    lockf = open(state("run.lock"), "a")
+    try:
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return print("already running")
+    start = now(cfg)
+    state("running.json").write_text(json.dumps(
+        {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
+         "host": cfg.get("host_name"), "pid": os.getpid()}))
+    env = dict(os.environ)
+    if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
+        shim = state("shim")
+        shim.mkdir(exist_ok=True)
+        (shim / "claude").unlink(missing_ok=True)
+        (shim / "claude").symlink_to(Path(shutil.which(cfg["claude_cmd"]) or cfg["claude_cmd"]).resolve())
+        env["PATH"] = f"{shim}:{env['PATH']}"
+    prompt = p.get("prompt", DEFAULT_PROMPT).format(roadmap=p["roadmap"])
+    cmd = ["nice", "-n", "10", "timeout", f"{cfg['max_minutes']}m", cfg["cswap_cmd"], "run",
+           num, "--", "-p", prompt, "--output-format", "json", *p["claude_args"]]
+    log = state("logs", name, start.strftime("%Y%m%dT%H%M%S") + ".json")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "w") as out, open(log.with_suffix(".err"), "w") as err:
+        code = subprocess.run(cmd, cwd=p["path"], env=env, stdout=out, stderr=err).returncode
+    after = sample(cfg, force=True).get(email, {})
+    res = _parse_result(log.read_text())
+    rec = {"project": name, "account": email, "account_number": num, "start": start.isoformat(timespec="seconds"),
+           "end": now(cfg).isoformat(timespec="seconds"), "exit": code,
+           "d7_before": acc["d7"], "d7_after": after.get("d7"), "h5_before": acc["h5"],
+           "h5_after": after.get("h5"), "summary": str(res.get("result", ""))[:300],
+           "cost": res.get("total_cost_usd", res.get("cost_usd")), "log": str(log),
+           "session_id": res.get("session_id"),
+           "blocked": blocked(p)}
+    append(state("runs.jsonl"), rec)
+    state("running.json").unlink(missing_ok=True)
+    lockf.close()
+    return rec
+
+
+def tick(dry_run=False, only=None, ignore_window=False):
+    """Sample usage, decide, and (unless dry_run) run one session."""
+    cfg = load_config()
+    accs = sample(cfg, force=True)
+    if migrate(cfg, accs):
+        save_config(cfg)
+    acc, proj, why = decide(cfg, accs, now(cfg), only, ignore_window)
+    print(("[dry-run] " if dry_run else "") + why)
+    if proj and not dry_run:
+        rec = run_project(cfg, acc, proj)
+        print(json.dumps(rec, indent=1) if rec else "")
+
+
+def status(host=None):
+    """Everything the TUI needs, in one dict.
+
+    `host` is the name the caller knows this machine by (the hub passes its
+    hosts.toml / ssh name); else config `host_name`, else "local". The system
+    hostname is never used: two machines can print the same one.
+    """
+    cfg = load_config()
+    t = now(cfg)
+    accs = sample(cfg)
+    if migrate(cfg, accs):
+        save_config(cfg)
+    samples, day = today_samples(t), t.date().isoformat()
+    run = running()
+    projects = []
+    for n, p in cfg["projects"].items():
+        rt = runs(n, day)
+        last = (runs(n) or [None])[-1]
+        st = project_state(p)
+        if run and run.get("project") == n:
+            st = "running"
+        done, total = progress(p)
+        projects.append({"name": n, "path": p["path"], "roadmap": p["roadmap"],
+                         "account": by_email(p["account"]), "priority": p["priority"], "enabled": p["enabled"], "paused": p["paused"],
+                         "archived": p.get("archived", False),
+                         "state": st, "blocked": blocked(p), "done": done, "total": total,
+                         "runs_today": len(rt), "last_run": last})
+    _, proj, why = decide(cfg, accs, t)
+    timer = Path.home() / ".config/systemd/user/timers.target.wants/autorun.timer"
+    return {"host": host or cfg.get("host_name") or "local", "now": t.isoformat(timespec="seconds"), "timer": timer.exists(),
+            "config": {k: v for k, v in cfg.items() if k != "projects"},
+            "window": {"inside": window(cfg, t)[0], "opens_in_min": window(cfg, t)[1]},
+            "accounts": account_info(cfg, accs, samples, t.date()), "projects": projects,
+            "budget": budget(cfg, accs, t.date()),
+            "running": run, "decision": {"project": proj, "reason": why},
+            "samples": [{"ts": s["ts"], **{n: a["d7"] for n, a in s["acc"].items()}} for s in samples]}

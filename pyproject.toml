@@ -1,0 +1,20 @@
+[project]
+name = "autorun"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Klemen Zaletelj", email = "zaletelj.klemen@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "textual>=8.2.8",
+    "tomli-w>=1.2.0",
+]
+
+[project.scripts]
+autorun = "autorun:main"
+
+[build-system]
+requires = ["uv_build>=0.13.4,<0.14.0"]
+build-backend = "uv_build"

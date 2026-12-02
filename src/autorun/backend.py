@@ -1,0 +1,418 @@
+"""Terminal-session backend for the hub: hc (herdr-core, the core behind hc-tui).
+
+All calls go through the configurable `hc_cmd`. Reads and the hc-tui
+document use `hc connect` (JSON-RPC over stdin/stdout); attach uses the CLI.
+
+`terminal.list` returns the terminals of every machine the core knows. A
+local terminal has an address like `t7`; a remote one `work/t7`, where
+`work` is the hc machine name. The hub matches that name to the host name in
+hosts.toml, so the two must be the same.
+
+The hub's projects are folders (the git root of a terminal's cwd). hc-tui
+spaces (terminals with the same `herdr.space` label on one machine) only
+decide where a new terminal opens. Focus, new tabs and new spaces are written to the hc-tui layout
+document the way hc-tui writes them (see hcdoc.py); hc-tui follows a new
+`focus` in the document.
+"""
+
+import asyncio
+import json
+import re
+import shlex
+import subprocess
+import time
+from collections import Counter
+from datetime import datetime
+
+from autorun import hcdoc
+
+# hc status words (hc-tui crates/hc-tui/src/chrome/status.rs) -> hub states.
+# done/ready/finished = the agent finished its turn and sits at its prompt.
+LIVE_STATES = {"working": "working", "blocked": "waiting", "error": "waiting",
+               "done": "idle", "ready": "idle", "finished": "idle", "idle": "idle"}
+SHELLS = ("bash", "zsh", "sh", "fish", "nu", "dash")  # hc reports a plain shell as agent "bash" etc.
+
+
+def _log(argv, rc, text):
+    """Append a write call (run, attach) and its answer to state/hc.log, for debugging jumps."""
+    from autorun import core
+    try:
+        with open(core.state("hc.log"), "a") as f:
+            f.write(f"{time.strftime('%F %T')} rc={rc} {shlex.join(argv)}\n  {text.strip()[:500]}\n")
+    except OSError:
+        pass
+
+
+class BackendError(Exception):
+    """A backend call failed; the message is shown to the user."""
+
+
+PROCS: set = set()  # running hc subprocesses, killed when the hub quits
+
+
+def kill_all():
+    """Kill every hc subprocess the hub started and has not finished (quit must not wait)."""
+    for p in list(PROCS):
+        try:
+            p.kill()
+        except (ProcessLookupError, OSError):
+            pass
+    PROCS.clear()
+
+
+def _backup(value, version):
+    """Save the document before a write: state/hc-doc-backups/<timestamp>.json, the last 20 kept."""
+    from autorun import core
+    d = core.state("hc-doc-backups")
+    d.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S.%f")
+    (d / f"{stamp}.json").write_text(json.dumps({"version": version, "value": value}))
+    for old in sorted(d.glob("*.json"))[:-20]:
+        old.unlink(missing_ok=True)
+
+
+class Conn:
+    """One `hc connect` session: hello, then JSON-RPC calls, one line each way."""
+
+    def __init__(self, cmd):
+        self.cmd, self.proc, self.n, self.methods = cmd, None, 0, set()
+
+    async def __aenter__(self):
+        try:
+            self.proc = await asyncio.create_subprocess_exec(
+                *self.cmd, "connect", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=1 << 24)
+        except OSError as e:
+            raise BackendError(f"hc connect: {e}") from e
+        PROCS.add(self.proc)
+        hello = await self.call("hello", {"generation": 1})
+        self.methods = set(hello.get("methods", []))
+        return self
+
+    async def __aexit__(self, *exc):
+        p = self.proc
+        try:
+            p.stdin.close()
+            await asyncio.wait_for(p.wait(), 2)
+        except (asyncio.TimeoutError, OSError, ConnectionError):
+            p.kill()
+        finally:
+            PROCS.discard(p)
+
+    async def call(self, method, params=None, timeout=10):
+        """Return the result; raise RpcError (with .kind) on an error answer."""
+        self.n += 1
+        msg = {"jsonrpc": "2.0", "id": self.n, "method": method, "params": params or {}}
+        try:
+            self.proc.stdin.write((json.dumps(msg) + "\n").encode())
+            await self.proc.stdin.drain()
+            while True:
+                line = await asyncio.wait_for(self.proc.stdout.readline(), timeout)
+                if not line:
+                    raise BackendError(f"hc connect closed during {method}")
+                d = json.loads(line)
+                if d.get("id") == self.n:
+                    break
+        except (asyncio.TimeoutError, OSError, ConnectionError, ValueError) as e:
+            raise BackendError(f"hc {method}: {type(e).__name__} {e}") from e
+        if "error" in d:
+            err = d["error"]
+            raise RpcError((err.get("data") or {}).get("kind"), f"hc {method}: {err.get('message')}")
+        return d.get("result")
+
+    def need(self, *methods):
+        missing = [m for m in methods if m not in self.methods]
+        if missing:
+            raise BackendError(f"core does not offer {', '.join(missing)}")
+
+
+class RpcError(BackendError):
+    """An error answer from the core; `kind` is its data.kind (e.g. 'conflict')."""
+
+    def __init__(self, kind, msg):
+        super().__init__(msg)
+        self.kind = kind
+
+
+def is_opaque(label):
+    """An id, not a name: 32 hex digits, or `sp`/`tb` + 32 hex digits (hc-tui and herdr-app ids)."""
+    return bool(re.fullmatch(r"(sp|tb)?[0-9a-f]{32}", label or ""))
+
+
+def agent_of(t):
+    """Hub row of a live agent terminal, or None for a shell or another program without a status."""
+    st = t.get("status") or {}
+    if not st.get("app") or t.get("state", "live") != "live":
+        return None
+    labels = t.get("labels") or {}
+    return {"target": t["address"], "machine": hcdoc.machine_of(t["address"]), "agent": st["app"],
+            "cwd": labels.get("claude.cwd") or t.get("cwd") or "", "status": st.get("state", "unknown"),
+            "state": LIVE_STATES.get(st.get("state"), "idle"), "session_id": labels.get("claude.session"),
+            "title": t.get("title") or labels.get("where") or "", "turn": t.get("turn"),
+            "space": labels.get("herdr.space")}
+
+
+def is_home(path):
+    """True for a home directory: this user's, or /home/NAME or /root on another machine."""
+    import os
+    return path == os.path.expanduser("~") or bool(re.fullmatch(r"/home/[^/]+|/root", path.rstrip("/")))
+
+
+def folder_key(machine, path):
+    """Hub key of a project folder: 'local:/path' or 'work:/path'."""
+    return f"{machine or 'local'}:{path}"
+
+
+def folders_of(snap, root_of):
+    """Live project folders on every machine: [{key, machine, path, name, agents, terminals, spaces}].
+
+    A terminal belongs to the folder `root_of(machine, cwd)` (the git root of
+    its cwd, or the cwd), whatever hc-tui space it sits in. `spaces` counts the
+    folder's terminals per raw `herdr.space` label, so the most common one is
+    where a new tab for the folder goes.
+    """
+    groups = {}
+    for t in snap.get("terminals", []):
+        if t.get("state") == "finished":
+            continue
+        machine = hcdoc.machine_of(t["address"])
+        cwd = (t.get("labels") or {}).get("claude.cwd") or t.get("cwd")
+        if not cwd:
+            continue
+        ck = ((t.get("repository") or {}).get("checkout") or {})
+        root = ck.get("repo_root") or root_of(machine, cwd)
+        groups.setdefault((machine, root), []).append(t)
+    out = []
+    for (machine, root), ts in groups.items():
+        spaces = Counter(r for t in ts if (r := (t.get("labels") or {}).get("herdr.space")) is not None)
+        out.append({"key": folder_key(machine, root), "machine": machine, "path": root,
+                    "name": "~ (home)" if is_home(root) else root.rstrip("/").rsplit("/", 1)[-1] or root,
+                    "agents": [a for a in map(agent_of, ts) if a], "terminals": len(ts), "spaces": dict(spaces)})
+    return out
+
+
+def live_spaces(snap):
+    """{(machine, raw herdr.space)} of every space with a live terminal."""
+    return {(hcdoc.machine_of(t["address"]), r) for t in snap.get("terminals", [])
+            if t.get("state") != "finished" and (r := (t.get("labels") or {}).get("herdr.space")) is not None}
+
+
+class HcBackend:
+    """hc through `hc connect` and its CLI. A machine is None for this machine or an hc machine name."""
+
+    name = "hc"
+    TRIES = 8  # rpc.rs `update`: CAS retries on a version conflict
+
+    def __init__(self, cmd="hc"):
+        self.cmd = shlex.split(cmd)
+
+    def conn(self):
+        return Conn(self.cmd)
+
+    async def _call(self, *args, timeout=8, log=False):
+        argv = [*self.cmd, *args]
+        p = None
+        try:
+            p = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
+                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            PROCS.add(p)
+            out, err = await asyncio.wait_for(p.communicate(), timeout)
+        except (OSError, asyncio.TimeoutError) as e:
+            _log(argv, None, str(e)) if log else None
+            raise BackendError(f"hc {args[0]}: {e or 'timeout'}") from e
+        finally:
+            PROCS.discard(p)
+        text = out.decode(errors="replace")
+        if log:
+            _log(argv, p.returncode, text + err.decode(errors="replace"))
+        if p.returncode != 0:
+            raise BackendError(f"hc {args[0]}: {(err or out).decode(errors='replace').strip()[:200]}")
+        return text
+
+    # ------------------------------------------------------------ reads
+    async def snapshot(self):
+        """Every terminal (all machines, with labels), the hc-tui document and each machine's herdr-app document."""
+        async with self.conn() as c:
+            terms = (await c.call("terminal.list", {}))["terminals"]
+            doc = (await c.call("doc.get", {"name": "hc-tui"}) or {}).get("value")
+            apps = {}
+            for m in sorted({hcdoc.machine_of(t["address"]) or "" for t in terms}):
+                try:
+                    r = await c.call("doc.get", {"name": "herdr-app", **({"on": m} if m else {})}, timeout=4)
+                    apps[m] = (r or {}).get("value")
+                except BackendError:
+                    pass
+        return {"terminals": terms, "doc": doc, "apps": apps}
+
+    async def read(self, target, lines=20):
+        """Screen and the last `lines` lines of history of a terminal (plain text)."""
+        return await self._call("read", target, "--lines", str(lines))
+
+    @staticmethod
+    def hc_tui_running():
+        """Whether an hc-tui client runs on this machine (then Enter acts on its view)."""
+        try:
+            return subprocess.run(["pgrep", "-x", "-u", str(__import__("os").getuid()), "hc-tui"],
+                                  capture_output=True, timeout=2).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    # ------------------------------------------------------------ document writes
+    async def _update(self, c, apply):
+        """rpc.rs `update`: doc.get, apply, doc.set with the read version; retry on conflict, 8 tries."""
+        c.need("doc.get", "doc.set")
+        for _ in range(self.TRIES):
+            cur = await c.call("doc.get", {"name": "hc-tui"}) or {}
+            doc = hcdoc.decode(cur.get("value"))
+            _backup(cur.get("value"), cur.get("version", 0))
+            apply(doc)
+            if len(json.dumps(doc).encode()) > 1024 * 1024:
+                raise BackendError("layout exceeds the core's document limit")
+            try:
+                return await c.call("doc.set", {"name": "hc-tui", "value": doc, "version": cur.get("version", 0)})
+            except RpcError as e:
+                if e.kind == "conflict":
+                    continue
+                raise BackendError(f"layout write failed: {e}; not replayed") from e
+        raise BackendError("layout kept changing; retry")
+
+    async def focus(self, address):
+        """Make hc-tui show `address`: its space, its tab, the pane focused (edit.rs Change::Focus)."""
+        async with self.conn() as c:
+            terms = (await c.call("terminal.list", {}))["terminals"]
+            t = next((x for x in terms if x["address"] == address), None)
+            if not t:
+                raise BackendError(f"{address} is gone")
+            labels = t.get("labels") or {}
+            if "herdr.space" not in labels:
+                raise BackendError(f"{address} is not in an hc-tui space")
+            machine = hcdoc.machine_of(address)
+            tab_local = hcdoc.tab_of(t)
+            members = [m["address"] for m in hcdoc.space_members(terms, machine, labels["herdr.space"])
+                       if hcdoc.tab_of(m) == tab_local]
+            fallback = hcdoc.balanced(members)
+            inc = {x["address"]: x.get("created_ms") or 0 for x in terms}
+            tab = hcdoc.layout_key(machine, tab_local)
+            space = hcdoc.layout_key(machine, hcdoc.identity("space", labels["herdr.space"]))
+
+            def apply(doc):
+                try:
+                    hcdoc.apply_focus(doc, tab, space, fallback, inc, address)
+                except hcdoc.DocError as e:
+                    raise BackendError(str(e)) from e
+            await self._update(c, apply)
+        _log(["focus", address], 0, f"tab {tab}")
+
+    async def open_tab(self, machine, raw_space, cwd, argv):
+        """Run argv in a new tab of an existing space, focused (creation.rs `creation_in`, new tab).
+
+        Returns the new terminal's address.
+        """
+        async with self.conn() as c:
+            terms = (await c.call("terminal.list", {}))["terminals"]
+            members = hcdoc.space_members(terms, machine, raw_space)
+            if not members:
+                raise BackendError("the space has no terminals any more")
+            space_local = hcdoc.identity("space", raw_space)
+            raw_tab = hcdoc.opaque_id()
+            tab_local = f"{space_local}/{hcdoc.identity('tab', raw_tab)}"
+            order = hcdoc.tab_order(members)
+            return await self._create(c, machine, cwd, argv, raw_space, raw_tab, space_local, tab_local, order, None)
+
+    async def new_space(self, machine, cwd, argv, name=""):
+        """Run argv in a new space with one tab, focused (creation.rs `workspace_creation_on_machine`).
+
+        Returns (address, raw space id).
+        """
+        raw_space, raw_tab = hcdoc.opaque_id(), hcdoc.opaque_id()
+        space_local = hcdoc.identity("space", raw_space)
+        tab_local = f"{space_local}/{hcdoc.identity('tab', raw_tab)}"
+        adoption = {"machine": machine, "space": raw_space,
+                    "tabs": {hcdoc.layout_key(machine, tab_local): raw_tab}, "name": name, "custom_label": False}
+        async with self.conn() as c:
+            addr = await self._create(c, machine, cwd, argv, raw_space, raw_tab, space_local, tab_local, [], adoption)
+        return addr, raw_space
+
+    async def _create(self, c, machine, cwd, argv, raw_space, raw_tab, space_local, tab_local, order, adoption):
+        """rpc.rs `Action::Create` for a NewTab: validate, terminal.run, then one CAS update."""
+        c.need("doc.get", "doc.set", "terminal.run")
+        space = hcdoc.layout_key(machine, space_local)
+        tab = hcdoc.layout_key(machine, tab_local)
+        cur = await c.call("doc.get", {"name": "hc-tui"}) or {}
+        try:
+            hcdoc.check_new_tab(hcdoc.decode(cur.get("value")), tab, space)
+        except hcdoc.DocError as e:
+            raise BackendError(str(e)) from e
+        params = {"argv": list(argv), "cwd": cwd, "no_parent": True, "no_notify": True, "keep": True, "rm": True,
+                  "env": {"HERDR_ENV": "1"},
+                  "labels": {"herdr.space": raw_space, "herdr.tab": raw_tab, "herdr.seen": "0"}}
+        if machine:
+            params["on"] = machine
+        try:
+            res = await c.call("terminal.run", params, timeout=30)
+        except BackendError as e:
+            _log(["terminal.run", json.dumps(params)], None, str(e))
+            raise BackendError(f"creation failed: {e}; not replayed") from e
+        addr = res["address"]
+        if machine and "/" not in addr:
+            addr = f"{machine}/{addr}"
+        _log(["terminal.run", json.dumps(params)], 0, addr)
+        if adoption is not None and not adoption["name"]:
+            adoption["name"] = hcdoc.suggested_name(res.get("cwd") or cwd) or "workspace"
+
+        def apply(doc):
+            try:
+                t, s = hcdoc.apply_new_tab(doc, tab, space, addr)
+                if adoption is not None:
+                    doc.setdefault("adoptions", {}).setdefault(s, adoption)
+                hcdoc.add_order(doc, s, order, t)
+            except hcdoc.DocError as e:
+                raise BackendError(str(e)) from e
+        await self._update(c, apply)
+        return addr
+
+    async def kill(self, address):
+        """End the program in a terminal (terminal.kill)."""
+        async with self.conn() as c:
+            c.need("terminal.kill")
+            try:
+                await c.call("terminal.kill", {"terminal": address})
+            except RpcError as e:  # a terminal run with rm=true is removed as it ends: that is success
+                if "was removed" not in str(e):
+                    raise
+        _log(["kill", address], 0, "")
+
+    # ------------------------------------------------------------ fallback without hc-tui
+    async def open(self, machine, cwd, argv):
+        """Start argv in a new terminal that outlives the hub; return its address (hc run)."""
+        args = ["run", "--bg", "--json", "--no-parent", "--outlive-parent", "--cwd", cwd,
+                *(["--on", machine] if machine else []), "--", *argv]
+        out = await self._call(*args, timeout=30, log=True)
+        try:
+            addr = json.loads(out).get("address")
+        except (ValueError, AttributeError):
+            addr = None
+        if not addr:
+            m = re.search(r"\b((?:[\w.-]+/)?t[0-9a-z]+)\b", out)
+            addr = m.group(1) if m else None
+        if not addr:
+            raise BackendError(f"hc run returned no address: {out.strip()[:200]}")
+        if machine and "/" not in addr:
+            addr = f"{machine}/{addr}"
+        return addr
+
+    def attach_argv(self, target):
+        """Command that puts the current terminal on `target` (ctrl+\\ detaches)."""
+        return [*self.cmd, "attach", target]
+
+    def attach(self, target):
+        """Attach in the foreground (the caller must have suspended its UI); return the exit code."""
+        argv = self.attach_argv(target)
+        print(f"\n  attaching to {target}  -  ctrl+\\ returns to the autorun hub\n", flush=True)
+        try:
+            rc = subprocess.run(argv).returncode
+        except OSError as e:
+            _log(argv, None, str(e))
+            raise BackendError(f"hc attach: {e}") from e
+        _log(argv, rc, "")
+        return rc
