@@ -179,12 +179,16 @@ def query_parts(app, text):
     return machines, " ".join(w for w in words if not w.startswith("@")), bool(at)
 
 
+_SEPS = str.maketrans("", "", "-_. ")
+
+
 def fuzzy(q, name, *also):
     """True when every word of `q` is in `name` in order (other letters between) or a substring of `also`."""
     name, also = name.lower(), [(x or "").lower() for x in also]
     for w in q.lower().split():
         if any(w in x for x in also):
             continue
+        w = w.translate(_SEPS)  # just-analyze finds just_analyze
         it = iter(name)
         if not all(c in it for c in w):
             return False
