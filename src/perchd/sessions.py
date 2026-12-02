@@ -548,11 +548,20 @@ def inbox(dirs, limit=300):
     accs, out = account_map(), []
     dirs = [str(Path(d).expanduser()) for d in dirs]
     for base, loc_acc in projects_dirs():
+        ins = lambda d: any(d.name == encode(i) or d.name.startswith(encode(i) + "-") for i in dirs)
+        # Sessions resumed inside a project: Claude Code writes a copy under the project
+        # and leaves the original here. Skip the original when that copy is as new.
+        elsewhere = {}
         for d in base.iterdir():
-            pre = [i for i in dirs if d.name == encode(i) or d.name.startswith(encode(i) + "-")]
-            if not pre or not d.is_dir():
+            if d.is_dir() and not ins(d):
+                for g in d.glob("*.jsonl"):
+                    elsewhere[g.stem] = max(elsewhere.get(g.stem, 0), g.stat().st_mtime)
+        for d in base.iterdir():
+            if not ins(d) or not d.is_dir():
                 continue
             for f in d.glob("*.jsonl"):
+                if elsewhere.get(f.stem, 0) >= f.stat().st_mtime:
+                    continue
                 cwd, entry = head(f)
                 inb = next((i for i in dirs if cwd and (cwd == i or cwd.startswith(i.rstrip("/") + "/"))), None)
                 if not inb or entry not in (None, "cli"):

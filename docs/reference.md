@@ -247,7 +247,9 @@ start loose questions. The home screen shows them as one line above the projects
 opens the inbox screen: one row per session (title or first prompt,
 note, machine, live state, age), live ones first. Sessions from the last 14 days
 are listed (hosts.toml `recent_days`); older ones and ones marked done are folded
-into "+N more", and H shows them. `/` filters by title, first prompt and note, `0-9`
+into "+N more", and H shows them. A session you resumed inside a project folder
+is left out: Claude Code keeps a copy of it under that project, and the hub lists it there.
+`/` filters by title, first prompt and note, `0-9`
 by machine, h, left or Esc go back. A filter text on the home screen also lists the
 matching inbox sessions at the top of the table, with the same keys.
 
