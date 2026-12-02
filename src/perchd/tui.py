@@ -922,6 +922,12 @@ class ProjectScreen(Screen):
                 agents.append(everywhere[s["id"]])
                 live_ids.add(s["id"])
         run = self.app.autorun_of(sp)
+        if run and not run.get("session_id"):  # started by an older perchd: the newest session active since its start
+            cands = [s for s in past or [] if s["id"] not in live_ids
+                     and _ts(s["last_activity"]) >= _ts(run.get("started"))]
+            cands.sort(key=lambda s: (not (s.get("prompt") or "").startswith("You are running unattended"),
+                                      -_ts(s["last_activity"])))
+            run = {**run, "session_id": cands[0]["id"]} if cands else run
         if run and run.get("session_id"):
             what = Text("working", FG).append(f" · started {(run.get('started') or '')[11:16]}", DIM)
             t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), what, Text("-", DIM), Text(""))
