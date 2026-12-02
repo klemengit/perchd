@@ -10,8 +10,9 @@ Screens: Projects (home) > Project, and Projects > Budget / Accounts.
 With hc-tui running, Enter acts on hc-tui's view: a live session is focused;
 a past or new one opens as a new tab of the space holding most of the
 folder's live terminals, else of the space it last opened in, else of a new
-space named after the folder. Without hc-tui, the hub attaches in place. `--popup` is for an hc-tui popup key: Esc or q closes the
-hub from any screen, Backspace goes back, and a successful Enter closes it.
+space named after the folder. Without hc-tui, the hub attaches in place. `--popup` is for an hc-tui popup key: a successful
+Enter closes the hub. q closes it from any screen (except while typing in a text field), Esc only cancels,
+and h / ← / Backspace go back.
 
 Data comes from `autorun status/sessions` on each host (ssh or local) and from
 hc on this machine; everything runs in async subprocesses after the first
@@ -39,7 +40,7 @@ from autorun import backend as hc
 from autorun import core, sessions
 from autorun.theme import THEME
 from autorun.ui import (AMBER, BLUE, CYAN, DIM, FG, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
-                        ConfirmScreen, InputScreen, KeyBar, LogScreen, ago, bar, crumb, live_text, tokens)
+                        InputScreen, KeyBar, LogScreen, ago, bar, crumb, live_text, tokens)
 
 
 def load_hosts():
@@ -132,7 +133,7 @@ class Overview(Static):
             m = st["window"]["opens_in_min"]
             t.append("idle", FG).append(f" · starts in {m // 60}h {m % 60}m", DIM)
         no_timer = [h for h in app.online() if app.data[h]["status"].get("timer") is False
-                    and any(p["enabled"] for p in app.data[h]["status"]["projects"])]
+                    and any(p["enabled"] and p.get("marked", True) for p in app.data[h]["status"]["projects"])]
         if no_timer:
             t.append(" · ", DIM).append(f"no timer on {', '.join(no_timer)}: autorun projects there never run", AMBER)
         for h, why in app.host_problems():
@@ -146,40 +147,66 @@ class HomeScreen(Screen):
     BINDINGS = [
         Binding("enter", "open", "open", priority=True), Binding("slash", "filter", "filter", key_display="/"),
         Binding("m", "app.mark", "mark"), Binding("x", "forget", "forget"), Binding("H", "hidden", "hidden"),
-        Binding("e", "app.project_form", "edit"),
+        Binding("o", "only_closed", "only closed"), Binding("e", "app.project_form", "edit"),
         Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
         Binding("l,right", "open", show=False),
         Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
         Binding("r", "app.run_now", "run"), Binding("b", "app.budget", "budget"), Binding("c", "app.accounts", "accounts"),
-        Binding("s", "app.settings", "settings"), Binding("q", "app.quit", "quit"),
+        Binding("s", "app.settings", "settings"),
         Binding("space", "app.toggle_project", "pause", show=False), Binding("u", "app.unblock", "unblock", show=False),
         Binding("A", "app.cycle_account", "account", show=False), Binding("L", "app.show_log", "log", show=False),
         Binding("p", "app.pause_all", "pause all", show=False),
         Binding("R", "app.refresh", "refresh", show=False), Binding("escape", "escape", show=False),
+        *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
     ]
 
     @property
     def KEYS(self):
-        return ([("j k", "move"), ("l ⏎", "open"), ("/", "filter"), ("m", "mark for autorun"), ("x", "forget"),
-                 ("H", "recent only" if self.show_all else "show hidden"),
-                 ("- +", "prio"), ("spc", "pause"), ("r", "run"), ("e", "edit"), ("u", "unblock"),
-                 ("A", "account"), ("L", "log"), ("b", "budget"), ("c", "accounts"), ("s", "settings"),
-                 ("p", "pause all")] + ([("esc q", "close")] if self.app.popup else [("q", "quit")]))
+        """Only the keys that apply to the cursor row and the current view."""
+        sp = self.space()
+        _, p = self.app.marked(sp) if sp else (None, None)
+        k = [("j k", "move"), ("l ⏎", "open")] if sp else []
+        k += [("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
+        if len(self.app.hosts) > 1:
+            k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
+        if self.query_text or self.query_one("#filter").display:
+            k.append(("esc", "cancel filter"))
+        if sp:
+            k.append(("m", "unmark" if p else "mark for autorun"))
+            if not self.app.live.get(sp["key"]):
+                k.append(("x", "forget"))
+        if self.hidden or self.show_all:
+            k.append(("H", "recent only" if self.show_all else "show hidden"))
+        if p:
+            k += [("- +", "prio"), ("spc", "pause"), ("r", "run"), ("e", "edit")]
+            if p.get("blocked"):
+                k.append(("u", "unblock"))
+            k += [("A", "account"), ("L", "log")]
+        return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("p", "pause all"), ("q", "close")]
 
+    rows: list = []
     query_text = ""
     show_all = False
+    only_closed = False
+    machine = None  # hosts.toml name shown alone (number keys, or @name in the filter), None = all
+    hidden = 0
 
     def compose(self) -> ComposeResult:
         yield Static(id="crumb", classes="top")
         yield Overview(id="overview")
         yield Table(id="projects")
-        yield Input(placeholder="filter by name or path (esc clears)", id="filter")
+        yield Input(placeholder="filter by name or path, @machine (esc clears)", id="filter")
         yield KeyBar()
 
     def on_mount(self):
         self.rows: list[str] = []
         self.query_one("#filter").display = False
         self.query_one(DataTable).border_title = "projects (folders)"
+        try:  # the last machine filter, kept across popup openings
+            m = json.loads(core.state("hub_view.json").read_text()).get("machine")
+            self.machine = m if m in self.app.hosts else None
+        except (OSError, ValueError, AttributeError):
+            pass
         self.width_ = 0
         self.refresh_view()
         self.query_one(DataTable).focus()
@@ -214,15 +241,24 @@ class HomeScreen(Screen):
         keep = self.rows[t.cursor_row] if 0 <= t.cursor_row < len(self.rows) else None
         t.clear()
         self.rows = []
-        q = self.query_text.lower()
+        words = self.query_text.lower().split()
+        at = [w[1:] for w in words if w.startswith("@") and len(w) > 1]
+        q = " ".join(w for w in words if not w.startswith("@"))
+        machines = [h for h in app.hosts if any(h.lower().startswith(a) for a in at)] if at else None
+        if self.machine and not at:
+            machines = [self.machine]
         hidden = 0
         for sp in app.folder_rows():
             if not sp["visible"] and not self.show_all:
                 hidden += 1
                 continue
+            live = sp.get("agents") is not None
+            if self.only_closed and live:
+                continue
+            if machines is not None and host_of(sp["machine"]) not in machines:
+                continue
             if q and q not in sp["name"].lower() and q not in sp["path"].lower():
                 continue
-            live = sp.get("agents") is not None
             h, p = app.marked(sp)
             s = app.summ.get(h, {}).get(p["name"], {}) if p else {}
             dim = None if live else DIM
@@ -240,9 +276,17 @@ class HomeScreen(Screen):
             self.rows.append(sp["key"])
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
+        self.hidden = hidden
+        extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
+            (["closed only"] if self.only_closed else [])
+        t.border_title = " · ".join(["projects", *extra]) if extra else "projects (folders)"
         t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
                              "no project folders yet" if not self.rows else
                              f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
+        self.query_one(KeyBar).refresh(layout=True)
+
+    def on_data_table_row_highlighted(self, ev):
+        self.query_one(KeyBar).refresh(layout=True)
 
     def space(self):
         t = self.query_one(DataTable)
@@ -253,7 +297,26 @@ class HomeScreen(Screen):
         t.action_cursor_down() if d > 0 else t.action_cursor_up()
 
     def action_hidden(self):
+        if not (self.hidden or self.show_all):
+            return self.app.notify("nothing is hidden")
         self.show_all = not self.show_all
+        self.refresh_view()
+
+    def action_machine(self, i):
+        """0: all machines; 1-9: the i-th host in hosts.toml; the active one again: all."""
+        if i and i > len(self.app.hosts):
+            return self.app.notify(f"hosts.toml has {len(self.app.hosts)} machines")
+        m = self.app.hosts[i - 1] if i else None
+        self.machine = None if m == self.machine else m
+        try:
+            core.state("hub_view.json").write_text(json.dumps({"machine": self.machine}))
+        except OSError:
+            pass
+        self.refresh_view()
+
+    def action_only_closed(self):
+        """o: show only folders without a live terminal (combines with the text filter)."""
+        self.only_closed = not self.only_closed
         self.refresh_view()
 
     def current(self):
@@ -283,8 +346,6 @@ class HomeScreen(Screen):
             f.value, f.display, self.query_text = "", False, ""
             self.query_one(DataTable).focus()
             self.refresh_view()
-        elif self.app.popup:
-            self.app.action_close()
 
     def action_forget(self):
         sp = self.space()
@@ -304,7 +365,7 @@ class ProjectScreen(Screen):
     """One project folder: live sessions, recent past sessions, a preview and, when marked, the autorun strip."""
 
     BINDINGS = [
-        Binding("escape", "back", "back"), Binding("enter", "jump", "jump", priority=True),
+        Binding("enter", "jump", "jump", priority=True),
         Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
         Binding("l,right", "jump", show=False), Binding("h,left", "back", show=False),
         Binding("n", "new", "new session"), Binding("K", "kill", "kill"), Binding("N", "note", "note"),
@@ -318,14 +379,22 @@ class ProjectScreen(Screen):
 
     @property
     def KEYS(self):
-        popup = self.app.popup
-        k = [("j k", "move"), ("l ⏎", "open"), ("h ⌫" if popup else "h esc", "back")]
-        k += [("n", "new session"), ("K", "kill"), ("N", "note"), ("M", "move to folder"),
-              ("m", "unmark" if self.current()[1] else "mark for autorun")]
-        if self.current()[1]:
-            k += [("r", "autorun now"), ("- +", "prio"), ("spc", "pause"), ("u", "unblock"),
-                  ("e", "edit"), ("A", "account"), ("L", "last run")]
-        return k + ([("esc q", "close")] if popup else [])
+        """Only the keys that apply to the selected row and this project."""
+        r = self.selected()
+        p = self.current()[1]
+        k = [("j k", "move"), ("l ⏎", "open")] if r else []
+        k += [("h ⌫", "back"), ("n", "new session")]
+        if r and "live" in r and r["live"]["state"] == "idle":
+            k.append(("K", "kill"))
+        if r:
+            k += [("N", "note"), ("M", "move to folder")]
+        k.append(("m", "unmark" if p else "mark for autorun"))
+        if p:
+            k += [("r", "autorun now"), ("- +", "prio"), ("spc", "pause")]
+            if p.get("blocked"):
+                k.append(("u", "unblock"))
+            k += [("e", "edit"), ("A", "account"), ("L", "last run")]
+        return k + [("q", "close")]
 
     def __init__(self, key):
         super().__init__()
@@ -430,8 +499,13 @@ class ProjectScreen(Screen):
         keep = self.rows[t.cursor_row]["key"] if 0 <= t.cursor_row < len(self.rows) else None
         t.clear()
         self.rows = []
-        agents = (live or {}).get("agents", [])
+        agents = list((live or {}).get("agents", []))
         live_ids = {a["session_id"] for a in agents if a.get("session_id")}
+        everywhere = self.app.live_sessions()  # a past session live in another folder's terminal is that live row
+        for s in past or []:
+            if s["id"] not in live_ids and s["id"] in everywhere:
+                agents.append(everywhere[s["id"]])
+                live_ids.add(s["id"])
         for a in agents:
             what = Text(a.get("title") or a["agent"], FG).append(f"  {a['target']}", CYAN)
             if notes.get(a.get("session_id")):
@@ -488,6 +562,7 @@ class ProjectScreen(Screen):
 
     def on_data_table_row_highlighted(self, ev):
         self.show_preview()
+        self.query_one(KeyBar).refresh(layout=True)
 
     def show_preview(self):
         r = self.selected()
@@ -565,19 +640,17 @@ class ProjectScreen(Screen):
     def action_kill(self):
         r = self.selected()
         if not r or "live" not in r:
-            return self.app.notify("K ends a live session; select one", severity="warning")
+            return self.app.notify("K ends a live idle session; select one")
         a = r["live"]
         if a["state"] == "working":
             return self.app.notify(f"{a['target']} is working; wait until it is idle", severity="warning")
 
-        def done(ok):
-            if ok:
-                self.app.kill(a["target"])
-        self.app.push_screen(ConfirmScreen("End session", f"End {a['agent']} in {a['target']}"
-                                           f" ({a.get('title') or 'untitled'})?  y / n", yes="End"), done)
+        self.app.ask(f"kill {a['target']} ({self.sp['name']})?", lambda: self.app.kill(a["target"]))
 
     def action_note(self):
         r = self.selected()
+        if not r:
+            return
         sid = (r or {}).get("live", {}).get("session_id") if r and "live" in r else (r or {}).get("past", {}).get("id")
         if not sid:
             return self.app.notify("this session has no Claude session id yet", severity="warning")
@@ -615,14 +688,11 @@ class ProjectScreen(Screen):
         def picked(target):
             if not target:
                 return
-            what = (f"End {live['target']} (idle), move its session to {target} and resume it there?" if live
-                    else f"Move session {sid[:8]} to {target}?")
-
-            def done(ok):
-                if ok:
-                    self.app.move_session(self.key, sid, target, live,
-                                          lambda acc: self.command({**resume, "profile_account": acc}))
-            self.app.push_screen(ConfirmScreen("Move session", what + "  y / n", yes="Move"), done)
+            name = folder_name(target)
+            what = (f"end {live['target']}, move its session to {name} and resume it there?" if live
+                    else f"move session {sid[:8]} to {name}?")
+            self.app.ask(what, lambda: self.app.move_session(
+                self.key, sid, target, live, lambda acc: self.command({**resume, "profile_account": acc})))
         self.app.push_screen(FolderPicker(others, sp["machine"]), picked)
 
 
@@ -706,8 +776,10 @@ class AutorunApp(App):
     ENABLE_COMMAND_PALETTE = False
     SSH_OPTS = ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-autorun-%r@%h:%p",
                 "-o", "ControlPersist=10m", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
-    BINDINGS = [Binding("escape", "close", show=False, priority=True), Binding("q", "close", show=False, priority=True),
-                Binding("backspace", "back", show=False)]
+    BINDINGS = [Binding("y", "answer(True)", show=False, priority=True),
+                Binding("n,escape", "answer(False)", show=False, priority=True),
+                Binding("q", "close", show=False, priority=True), Binding("backspace", "back", show=False)]
+    asking = None  # (question, on_yes) while an inline y/n prompt shows in the key bar
     CSS = """
     /* Tokyo Night: palette in theme.py, as $tn-* variables. Explicit backgrounds everywhere,
        so nothing shows through in an hc-tui popup. */
@@ -733,7 +805,7 @@ class AutorunApp(App):
         border-title-color: $tn-blue; }
     #strip { height: 1; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
     #hint { height: 1; }
-    LogScreen, SettingsScreen, ProjectForm, ConfirmScreen, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
+    LogScreen, SettingsScreen, ProjectForm, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }
     #choices { height: 1fr; background: $tn-bg; border: none; }
     #logbox { width: 90%; height: 85%; border: round $tn-border; background: $tn-bg; padding: 0 1;
@@ -752,7 +824,11 @@ class AutorunApp(App):
     Input { background: $tn-bg-highlight; border: tall $tn-bg-highlight; color: $tn-fg; }
     Input:focus { border: tall $tn-blue; }
     #filter { margin: 0 1; }
-    Toast { background: $tn-bg-highlight; color: $tn-fg; }
+    Toast { background: $tn-bg-highlight; color: $tn-fg; padding: 0 1; }
+    Toast.-information { border-left: outer $tn-blue; }
+    Toast.-warning { border-left: outer $tn-yellow; }
+    Toast.-error { border-left: outer $tn-red; }
+    Toast .toast--title { color: $tn-fg-dark; }
     #budgets { height: auto; background: $tn-bg; }
     BudgetPanel { border: round $tn-border; padding: 1 1; width: 1fr; height: 14; background: $tn-bg;
         border-title-color: $tn-blue; border-title-style: none; }
@@ -772,7 +848,10 @@ class AutorunApp(App):
         self.live: dict = {}      # folder key -> live folder (from hc)
         self.spaces: set = set()  # (machine, raw space) with live terminals
         self.past: dict = {}      # folder key -> [past sessions]
-        self.roots: dict = {}     # local cwd -> git root
+        self.roots: dict = {}     # (machine or "", path) -> git root on that machine
+        self.want_roots: set = set()  # (machine, path) of remote paths not resolved yet
+        self.roots_retry: dict = {}   # machine -> time before which a failed `autorun roots` is not retried
+        self.snap: dict = {}
         self.pending: dict = {}
         self.updated = None
         self.mem = self.load_mem()
@@ -809,12 +888,63 @@ class AutorunApp(App):
         tmp.replace(p)
 
     def root_of(self, machine, cwd):
-        """Project folder of a cwd: its git root on this machine (cached); a remote cwd as it is."""
-        if machine:
-            return cwd
-        if cwd not in self.roots:
-            self.roots[cwd] = sessions.git_root(cwd) if os.path.isdir(cwd) else cwd
-        return self.roots[cwd]
+        """Project folder of a cwd: its git root on its own machine (cached per machine and path).
+
+        A remote path not resolved yet is returned as it is and queued for
+        `resolve_roots` (one `autorun roots` call per machine).
+        """
+        k = (machine or "", cwd)
+        if k not in self.roots:
+            if machine:
+                self.want_roots.add((machine, cwd))
+                return cwd
+            self.roots[k] = sessions.git_root(cwd) if os.path.isdir(cwd) else cwd
+        return self.roots[k]
+
+    async def resolve_roots(self):
+        """Ask each machine for the git roots of its queued paths (`autorun roots --json`, batched)."""
+        by = {}
+        for m, p in self.want_roots:
+            if (host_of(m) in self.hosts and self.data[host_of(m)]["ok"] is not False
+                    and self.roots_retry.get(m, 0) < time.time()):
+                by.setdefault(m, set()).add(p)
+        self.want_roots = set()
+
+        async def one(m, paths):
+            ok, out = await self.call(host_of(m), "roots", "--json", *sorted(paths), timeout=20)
+            try:
+                res = json.loads(out) if ok else {}
+            except ValueError:
+                res = {}
+            if not ok:  # an older autorun there: paths stay as they are; try again in 5 minutes
+                self.roots_retry[m] = time.time() + 300
+            for p, r in res.items():
+                self.roots[(m, p)] = r
+        await asyncio.gather(*(one(m, ps) for m, ps in by.items()))
+        return bool(by)
+
+    def rekey_mem(self):
+        """Merge remembered folders that are not a git root on their machine into their root (once resolved)."""
+        fs, changed = self.mem["folders"], False
+        for key, f in list(fs.items()):
+            root = self.root_of(f.get("machine"), f["path"])
+            if root == f["path"]:
+                continue
+            fs.pop(key)
+            dest = self.entry(f.get("machine"), root)
+            for k in ("last_seen", "last_activity"):
+                v = max(filter(None, (dest.get(k), f.get(k))), default=None, key=_ts)
+                if v:
+                    dest[k] = v
+            if not dest.get("last_space") and f.get("last_space"):
+                dest["last_space"] = f["last_space"]
+            changed = True
+        if changed:
+            self.save_mem()
+
+    def live_sessions(self):
+        """{claude session id: live agent} over every machine."""
+        return {a["session_id"]: a for lf in self.live.values() for a in lf.get("agents") or [] if a.get("session_id")}
 
     def entry(self, machine, path):
         key = hc.folder_key(machine, path)
@@ -874,7 +1004,8 @@ class AutorunApp(App):
             return None, None
         h = host_of(sp["machine"])
         st = self.data.get(h, {}).get("status")
-        p = next((x for x in (st or {}).get("projects", []) if x["path"] == sp["path"]), None)
+        p = next((x for x in (st or {}).get("projects", []) if x["path"] == sp["path"]
+                  and x.get("marked", True)), None)
         return (h, p) if p else (None, None)
 
     def on_mount(self):
@@ -888,6 +1019,7 @@ class AutorunApp(App):
             self.summ = {h: v for h, v in c.get("summ", {}).items() if h in self.hosts}
             self.live = c.get("folders", {})
             self.spaces = {tuple(x) for x in c.get("spaces", []) if isinstance(x, list)}
+            self.roots.update({(m, p): r for m, p, r in c.get("roots", [])})
         except (OSError, ValueError, AttributeError):
             pass
         self.push_screen(HomeScreen())
@@ -896,9 +1028,11 @@ class AutorunApp(App):
 
     # ------------------------------------------------------------ keys in every screen
     def check_action(self, action, parameters):
-        """The app-wide Esc/q close only in popup mode, and never while typing in a text field."""
+        """q closes the hub from anywhere, except while typing in a text field (there it types a q)."""
         if action == "close":
-            return self.popup and not isinstance(self.focused, Input)
+            return not isinstance(self.focused, Input)
+        if action == "answer":
+            return self.asking is not None
         if action == "back":
             return len(self.screen_stack) > 2 and not isinstance(self.screen, ModalScreen)
         return True
@@ -933,6 +1067,22 @@ class AutorunApp(App):
 
     def action_back(self):
         self.pop_screen()
+
+    def ask(self, question, on_yes):
+        """Inline y/n question in the key bar (instead of a dialog); y runs on_yes, n or Esc drops it."""
+        self.asking = (question, on_yes)
+        self._keybar()
+
+    def action_answer(self, yes):
+        q, fn = self.asking
+        self.asking = None
+        self._keybar()
+        if yes:
+            fn()
+
+    def _keybar(self):
+        for kb in self.screen.query(KeyBar):
+            kb.refresh(layout=True)
 
     async def action_quit(self):
         self.action_close()
@@ -1040,6 +1190,17 @@ class AutorunApp(App):
             snap = await self.backend.snapshot()
         except hc.BackendError as e:
             return self.notify(f"hc: {e}", severity="error", timeout=6)
+        self.snap = snap
+        for t in snap.get("terminals", []):
+            m = hc.hcdoc.machine_of(t["address"])
+            if m and (c := hc.term_cwd(t)):
+                self.root_of(m, c)
+        for f in self.mem["folders"].values():
+            if f.get("machine"):
+                self.root_of(f["machine"], f["path"])
+        if self.want_roots:
+            await self.resolve_roots()
+            self.rekey_mem()
         folders = hc.folders_of(snap, self.root_of)
         self.live = {f["key"]: f for f in folders}
         self.spaces = hc.live_spaces(snap)
@@ -1079,7 +1240,8 @@ class AutorunApp(App):
 
     def save_cache(self):
         cache = {"status": {h: d["status"] for h, d in self.data.items() if d["status"]},
-                 "summ": self.summ, "folders": self.live, "spaces": sorted(self.spaces, key=str)}
+                 "summ": self.summ, "folders": self.live, "spaces": sorted(self.spaces, key=str),
+                 "roots": [[m, p, r] for (m, p), r in self.roots.items() if m]}
         core.state("tui_cache.json").write_text(json.dumps(cache))
 
     def send(self, host, *args, then=None):
@@ -1121,6 +1283,10 @@ class AutorunApp(App):
         closes.
         """
         f = self.mem["folders"][key]
+        if argv and "--resume" in argv:  # never resume a session that is live somewhere: show that one
+            sid = argv[argv.index("--resume") + 1]
+            if a := self.live_sessions().get(sid):
+                live, argv = a, None
 
         async def go():
             b = self.backend
@@ -1217,7 +1383,7 @@ class AutorunApp(App):
         self.notify("autorun is off for this project: m marks it", severity="warning")
 
     def action_mark(self):
-        """m: register the folder as an autorun project on its machine, or remove it again."""
+        """m: mark the folder for autorun on its machine, or unmark it (no confirm: m again restores it)."""
         sp = self.cur_space()
         if not sp:
             return
@@ -1225,13 +1391,13 @@ class AutorunApp(App):
         if h not in self.hosts or not self.data[h]["status"]:
             return self.notify(f"autorun is not set up on {h} (hosts.toml)", severity="warning")
         _, p = self.marked(sp)
-        if p:
-            def done(ok):
-                if ok:
-                    self.send(h, "remove", p["name"], then=self.action_refresh)
-                    self.notify(f"{p['name']}: autorun removed")
-            return self.push_screen(ConfirmScreen("Unmark", f"Remove {p['name']} from autorun on {h}?  y / n",
-                                                  yes="Remove"), done)
+        if p:  # unmark: autorun off at once; settings stay in the host config (marked = false)
+            self.set_project(h, p, "marked", False)
+            return self.notify(f"autorun off · {p['name']}  (m turns it back on)")
+        old = next((x for x in self.data[h]["status"]["projects"] if x["path"] == sp["path"]), None)
+        if old:  # marked before: the same settings come back
+            self.set_project(h, old, "marked", True)
+            return self.notify(f"autorun on · {old['name']}  (priority {old['priority']})")
         names = {x["name"] for x in self.data[h]["status"]["projects"]}
         base = "".join(c if c.isalnum() or c in "-_." else "-" for c in sp["name"]) or "project"
         name, i = base, 2

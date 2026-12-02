@@ -30,7 +30,7 @@ DEFAULTS = {
     "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "Europe/Ljubljana",
 }
 PROJECT_DEFAULTS = {
-    "roadmap": "ROADMAP.md", "priority": 50, "enabled": True, "paused": False, "archived": False,
+    "roadmap": "ROADMAP.md", "priority": 50, "enabled": True, "paused": False, "archived": False, "marked": True,
     "claude_args": ["--dangerously-skip-permissions"], "account": "auto",
 }
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -364,6 +364,8 @@ def project_state(p):
     done, total = progress(p)
     if p.get("archived"):
         return "archived"
+    if not p.get("marked", True):  # unmarked in the hub: settings kept, never run
+        return "unmarked"
     if blocked(p):
         return "blocked"
     if not p["enabled"]:
@@ -506,7 +508,7 @@ def status(host=None):
         done, total = progress(p)
         projects.append({"name": n, "path": p["path"], "roadmap": p["roadmap"],
                          "account": by_email(p["account"]), "priority": p["priority"], "enabled": p["enabled"], "paused": p["paused"],
-                         "archived": p.get("archived", False),
+                         "archived": p.get("archived", False), "marked": p.get("marked", True),
                          "state": st, "blocked": blocked(p), "done": done, "total": total,
                          "runs_today": len(rt), "last_run": last})
     _, proj, why = decide(cfg, accs, t)

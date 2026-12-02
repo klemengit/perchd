@@ -14,7 +14,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import DataTable, Static
 
-from autorun.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, ConfirmScreen, InputScreen, Table,
+from autorun.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InputScreen, Table,
                         KeyBar, PickHostScreen, ago, bar, crumb)
 
 
@@ -82,8 +82,8 @@ class BudgetPanel(Widget, can_focus=True):
 class BudgetScreen(Screen):
     """Daily caps per account and weekday; changes go to all hosts."""
 
-    BINDINGS = [Binding("escape,h,left", "app.pop_screen", "back")]
-    KEYS = [("h esc", "back"), ("j k", "day"), ("- +", "cap -1/+1 %"), ("tab", "next account")]
+    BINDINGS = [Binding("h,left", "app.pop_screen", "back")]
+    KEYS = [("h ⌫", "back"), ("j k", "day"), ("- +", "cap -1/+1 %"), ("tab", "next account")]
 
     def compose(self) -> ComposeResult:
         yield Static(crumb("projects", "budget", right="daily caps in % of the weekly quota; applied on all hosts"),
@@ -106,11 +106,11 @@ class BudgetScreen(Screen):
 class AccountsScreen(Screen):
     """cswap accounts on every host."""
 
-    BINDINGS = [Binding("escape,h,left", "app.pop_screen", "back"), Binding("j", "cursor(1)", show=False),
+    BINDINGS = [Binding("h,left", "app.pop_screen", "back"), Binding("j", "cursor(1)", show=False),
                 Binding("k", "cursor(-1)", show=False), Binding("n", "alias", "alias"),
                 Binding("x", "toggle", "enable/disable"), Binding("plus,N", "add_account", "add account"),
                 Binding("C", "copy", "copy to host"), Binding("R", "reload", "refresh")]
-    KEYS = [("h esc", "back"), ("j k", "move"), ("n", "alias"), ("x", "enable/disable"), ("+", "add account"),
+    KEYS = [("h ⌫", "back"), ("j k", "move"), ("n", "alias"), ("x", "enable/disable"), ("+", "add account"),
             ("C", "copy to host"), ("R", "refresh")]
 
     def compose(self) -> ComposeResult:
@@ -209,13 +209,8 @@ class AccountsScreen(Screen):
         def chosen(target):
             if not target:
                 return
-            msg = (f"Copy ALL cswap accounts from {h} to {target}?\n\nThis copies the login credentials "
-                   f"(OAuth tokens) of every account. Accounts already on {target} are kept (no --force).")
-
-            def confirmed(yes):
-                if yes:
-                    self.run_worker(self.copy(h, target))
-            self.app.push_screen(ConfirmScreen("Copy credentials", msg, "Copy"), confirmed)
+            self.app.ask(f"copy the login credentials of ALL accounts from {h} to {target}? "
+                         f"(accounts already there are kept)", lambda: self.run_worker(self.copy(h, target)))
         self.app.push_screen(PickHostScreen(targets), chosen)
 
     async def copy(self, src, dst):

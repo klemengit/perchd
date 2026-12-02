@@ -139,6 +139,13 @@ def is_opaque(label):
     return bool(re.fullmatch(r"(sp|tb)?[0-9a-f]{32}", label or ""))
 
 
+def term_cwd(t):
+    """Folder a terminal works in: the `claude.cwd` label, else the foreground program's cwd, else the
+    terminal's own (start) cwd. A session started from another folder's terminal belongs to its own folder."""
+    labels = t.get("labels") or {}
+    return labels.get("claude.cwd") or (t.get("foreground") or {}).get("cwd") or t.get("cwd") or ""
+
+
 def agent_of(t):
     """Hub row of a live agent terminal, or None for a shell or another program without a status."""
     st = t.get("status") or {}
@@ -146,7 +153,7 @@ def agent_of(t):
         return None
     labels = t.get("labels") or {}
     return {"target": t["address"], "machine": hcdoc.machine_of(t["address"]), "agent": st["app"],
-            "cwd": labels.get("claude.cwd") or t.get("cwd") or "", "status": st.get("state", "unknown"),
+            "cwd": term_cwd(t), "status": st.get("state", "unknown"),
             "state": LIVE_STATES.get(st.get("state"), "idle"), "session_id": labels.get("claude.session"),
             "title": t.get("title") or labels.get("where") or "", "turn": t.get("turn"),
             "space": labels.get("herdr.space")}
@@ -166,8 +173,9 @@ def folder_key(machine, path):
 def folders_of(snap, root_of):
     """Live project folders on every machine: [{key, machine, path, name, agents, terminals, spaces}].
 
-    A terminal belongs to the folder `root_of(machine, cwd)` (the git root of
-    its cwd, or the cwd), whatever hc-tui space it sits in. `spaces` counts the
+    A terminal belongs to the folder `root_of(machine, term_cwd(t))` (the git
+    root on that machine, or the cwd), whatever hc-tui space it sits in or
+    folder it started in. `spaces` counts the
     folder's terminals per raw `herdr.space` label, so the most common one is
     where a new tab for the folder goes.
     """
@@ -176,11 +184,11 @@ def folders_of(snap, root_of):
         if t.get("state") == "finished":
             continue
         machine = hcdoc.machine_of(t["address"])
-        cwd = (t.get("labels") or {}).get("claude.cwd") or t.get("cwd")
+        cwd = term_cwd(t)
         if not cwd:
             continue
-        ck = ((t.get("repository") or {}).get("checkout") or {})
-        root = ck.get("repo_root") or root_of(machine, cwd)
+        rr = ((t.get("repository") or {}).get("checkout") or {}).get("repo_root")  # of the start cwd
+        root = rr if rr and (cwd == rr or cwd.startswith(rr.rstrip("/") + "/")) else root_of(machine, cwd)
         groups.setdefault((machine, root), []).append(t)
     out = []
     for (machine, root), ts in groups.items():

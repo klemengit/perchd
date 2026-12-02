@@ -63,7 +63,10 @@ numbering). Commands accept an email or a local cswap number.
 ## Projects and autorun projects
 
 A project is a folder on one machine: the git root of a terminal's working
-directory, or the directory itself when it is not in a git repository. Live
+directory, or the directory itself when it is not in a git repository. The
+working directory is the terminal's `claude.cwd` label, else the cwd of its
+foreground program, else the cwd the terminal started in; a Claude session
+started from another folder's terminal belongs to its own folder. Live
 terminals are grouped by folder, whatever hc-tui space they are in. The home
 screen lists:
 
@@ -84,7 +87,8 @@ are kept.
 Autorun is off for every folder. `m` marks a folder for autorun: the hub adds
 an autorun project with the folder's name and path on its machine
 (`autorun add NAME PATH --autorun on --priority 50 --account auto`), and `m`
-again removes it (`autorun remove NAME`). Each machine's `config.toml` is the
+again unmarks it (`autorun set project NAME marked false`): it never runs, but
+its settings stay, and the next `m` restores them. Each machine's `config.toml` is the
 only list of its autorun projects; the hub matches them to folders by machine
 and path. The priority and autorun columns show only for marked folders.
 
@@ -109,9 +113,12 @@ merged over all hosts by email, so each account shows once.
 Live terminals come from one `hc connect` session on the laptop
 (`terminal.list`, plus the `hc-tui` and `herdr-app` documents):
 the hc core (the one hc-tui shows) lists the terminals of all its machines. A
-live session is a terminal with an agent status. The git root of a local
-terminal is found on this machine; a remote terminal uses its repository facts
-from hc when it has them, else its working directory. A local terminal has an address like `t7`, a remote one `work/t7`. The part
+live session is a terminal with an agent status. The git root of a path is
+found on the path's own machine: on this machine directly, on a remote one with
+one batched `autorun roots --json PATH...` call (cached per machine and path).
+Remembered folders that turn out to sit inside a git root are merged into it.
+A session that is live anywhere is never resumed a second time: Enter on it
+focuses its terminal. A local terminal has an address like `t7`, a remote one `work/t7`. The part
 before the slash is the hc machine name. Past sessions, moves and autorun of a
 folder need its machine in `hosts.toml` under the same name. A live session and its
 transcript are the same row when the terminal's `claude.session` label is the
@@ -176,14 +183,29 @@ reads them there.
 ## Hub keys
 
 The same key does the same thing on every screen. Lists use vim keys: j / k
-(or ↓ / ↑) move, l (or → or Enter) opens, h (or ← or Esc) goes back; h does
-nothing on the home screen. Letters typed into a text field, form or filter
-always type.
+(or ↓ / ↑) move, l (or → or Enter) opens, h (or ← or Backspace) goes back; h
+does nothing on the home screen. Letters typed into a text field, form or
+filter always type. q closes the hub from any screen, also from a dialog or
+form; in a text field it types a q, so press Esc first. Esc only cancels (a
+text field, the filter, a form, a dialog); with nothing to cancel it does
+nothing and does not go back.
+
+The key bar shows only the keys that apply to the selected row: the autorun
+keys (- +, space, r, e, u, A, L) appear when the row's folder is marked for
+autorun, u only when the project is blocked, K only on a live idle session,
+N and M only on a session row, H only when something is hidden. A key that
+does not apply does nothing or shows a short notice. Easy-to-undo actions
+(forget, unmark) have no confirm, only a notice: unmark (m) turns autorun off
+and keeps the project's settings in the host config (`marked = false`), so m
+again restores them. Kill, move and copying credentials ask an inline
+question in the key bar: y yes · n (or Esc) no.
 
 | Projects (home) | |
 |---|---|
 | l, →, Enter | open the folder |
-| / | filter by name or path |
+| / | filter by name or path (Esc clears it) |
+| o | only closed folders (no live terminal) / all; combines with / |
+| 0 / 1-9 | all machines / only the n-th machine in hosts.toml (again: all); `@name` in the filter does the same |
 | m | mark for autorun (or unmark) |
 | x | forget a closed folder |
 | H | show or hide older and forgotten folders |
@@ -192,7 +214,7 @@ always type.
 | space / u / e / A / L | pause / unblock / edit / change account / last run output |
 | b / c | budget screen / cswap accounts screen |
 | p / s | pause everything / settings (all hosts) |
-| R / q | refresh / quit |
+| R / q | refresh / close the hub |
 
 | Project (one folder) | |
 |---|---|
@@ -224,9 +246,9 @@ refuses while the session works.
 
 ### As an hc-tui popup
 
-`autorun tui --popup` is for an hc-tui popup key. Esc or q closes the hub from
-any screen (while you type in a text field, Esc only cancels the field),
-Backspace (or h, ←) goes back one screen, and a successful Enter closes the hub, so hc-tui shows the
+`autorun tui --popup` is for an hc-tui popup key. q closes the hub from any
+screen (in a text field press Esc first), Esc only cancels, Backspace (or h,
+←) goes back one screen, and a successful Enter closes the hub, so hc-tui shows the
 session at once. Quitting kills the hub's hc and SSH calls and does not wait
 for them. Add to `~/.config/herdr/config.toml`:
 

@@ -134,11 +134,14 @@ class KeyBar(Static):
     DEFAULT_CSS = "KeyBar { dock: bottom; height: auto; background: $tn-bg-dark; padding: 0 1; }"
 
     def render(self):
+        ask = getattr(self.app, "asking", None)
+        if ask:  # an inline yes/no question replaces the key hints
+            t = Text().append(ask[0], FG).append("  ")
+            t.append("y", BLUE).append(" yes", DIM).append(" · ", DARK3).append("n", BLUE).append(" no", DIM)
+            return t
         items = list(getattr(self.screen, "KEYS", []))
-        if getattr(self.app, "popup", False):  # popup mode: Esc closes the hub, Backspace goes back
-            items = [(k.replace("esc", "⌫"), lbl) if lbl == "back" else (k, lbl) for k, lbl in items]
-            if not any(lbl == "close" for _, lbl in items):
-                items.append(("esc q", "close"))
+        if not any(lbl == "close" for _, lbl in items):
+            items.append(("q", "close"))
         width = max(20, self.content_size.width or self.app.size.width - 2)
         t, used = Text(), 0
         for key, label in items:
@@ -158,7 +161,7 @@ class KeyBar(Static):
 class LogScreen(ModalScreen):
     """Modal with a long text (last run output)."""
 
-    BINDINGS = [Binding("escape,q", "dismiss", "close")]
+    BINDINGS = [Binding("escape", "dismiss", "close")]
 
     def __init__(self, title, text):
         super().__init__()
@@ -169,27 +172,6 @@ class LogScreen(ModalScreen):
             v.border_title = self.title_
             v.border_subtitle = "esc to close"
             yield Static(Text(self.text))
-
-
-class ConfirmScreen(ModalScreen):
-    """Yes/no question; dismisses with True or False."""
-
-    BINDINGS = [Binding("escape,n", "dismiss(False)", "no"), Binding("y", "dismiss(True)", "yes")]
-
-    def __init__(self, title, text, yes="Yes"):
-        super().__init__()
-        self.title_, self.text, self.yes = title, text, yes
-
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog") as v:
-            v.border_title = self.title_
-            yield Static(self.text, classes="msg")
-            with Horizontal(classes="buttons"):
-                yield Button("Cancel", id="no")
-                yield Button(self.yes, variant="error", id="yes")
-
-    def on_button_pressed(self, ev: Button.Pressed):
-        self.dismiss(ev.button.id == "yes")
 
 
 class InputScreen(ModalScreen):

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -157,8 +158,28 @@ def deploy(host, timer=False):
     shutil.rmtree(out, ignore_errors=True)
     if r.returncode:
         sys.exit(f"deploy to {host} failed (exit {r.returncode})")
-    if not timer:
-        print(f"no timer installed on {host}: autorun runs there only with run-now (autorun deploy {host} --timer adds it)")
+    print(f"{host}: timer: {timer_state(host)}")
+
+
+def timer_state(host):
+    """The autorun timer on `host` as systemd reports it: 'enabled, next tick 09:15', 'disabled', 'not installed'."""
+    q = ("systemctl --user is-enabled autorun.timer 2>/dev/null; echo; "
+         "t=$(systemctl --user show autorun.timer -p NextElapseUSecRealtime --value 2>/dev/null); "
+         "[ -n \"$t\" ] && date -d \"$t\" +@%s 2>/dev/null")
+    r = subprocess.run(["ssh", host, q], capture_output=True, text=True)
+    lines = [x.strip() for x in r.stdout.splitlines()]
+    state = lines[0] if lines and lines[0] else "not-found"
+    nxt = next((x for x in lines[1:] if x), "")
+    if state in ("not-found", ""):
+        return f"not installed (runs only with run-now; autorun deploy {host} --timer adds it)"
+    if state != "enabled":
+        return f"{state} (autorun deploy {host} --timer enables it)"
+    if nxt.startswith("@"):
+        from datetime import datetime
+
+        t = datetime.fromtimestamp(int(nxt[1:]), core.zone(core.load_config()))
+        return f"enabled, next tick {t:%H:%M}"
+    return f"enabled, next tick {nxt or 'unknown'}"
 
 
 def install_timer():
@@ -184,6 +205,9 @@ def main():
     st.add_argument("--json", action="store_true")
     st.add_argument("--as", dest="as_", metavar="HOST", help="the name the caller uses for this machine")
     sub.add_parser("version")
+    ro = sub.add_parser("roots", help="git root of each path on this machine (JSON {path: root})")
+    ro.add_argument("paths", nargs="*")
+    ro.add_argument("--json", action="store_true")
     dp = sub.add_parser("deploy", help="install this checkout on a host (uv build, scp, uv tool install)")
     dp.add_argument("host")
     dp.add_argument("--timer", action="store_true", help="also install the systemd timer there")
@@ -226,6 +250,10 @@ def main():
                 print(f"  {p['name']:20} {p['state']:8} {p['done']}/{p['total']} prio {p['priority']}")
     elif args.cmd == "version":
         print(version())
+    elif args.cmd == "roots":
+        from autorun import sessions
+
+        print(json.dumps({p: sessions.git_root(p) if os.path.isdir(p) else p for p in args.paths}))
     elif args.cmd == "deploy":
         deploy(args.host, args.timer)
     elif args.cmd == "set":
