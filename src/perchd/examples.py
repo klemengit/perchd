@@ -64,7 +64,6 @@ HOSTS = '''\
 
 # projects_dir = "~/projects"                   # default parent folder when an inbox session becomes a project
 # recent_days = 14                              # closed folders and inbox sessions older than this are folded
-# inbox_shown = 8                               # past inbox sessions listed before "+N more"
 
 # Shown when a session moves to a folder that does not exist on the other machine.
 # {path}: source folder, {source}: its machine, {host}: target machine, {target}: target folder.

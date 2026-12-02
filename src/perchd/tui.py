@@ -44,7 +44,7 @@ from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLY
 
 
 HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
-                "projects_dir": "~/projects", "recent_days": 14, "inbox_shown": 8,
+                "projects_dir": "~/projects", "recent_days": 14,
                 "sync_cmd": "rsync -a {path}/ {host}:{target}/"}
 
 
@@ -151,224 +151,37 @@ class Overview(Static):
         return t
 
 
-class HomeScreen(Screen):
-    """Project folders on all machines, waiting-for-you first; recent closed ones dimmed below."""
+def inbox_cells(r, path_width):
+    """Cells of one inbox session row: title, note / suggestion / prompt, machine, live state, age."""
+    lv = r["live"]
+    path = Text()
+    if r["note"]:
+        path.append(r["note"] + "  ", AMBER)
+    if r.get("suggest"):
+        path.append(f"→ {folder_name(r['suggest'])}?  ", TEAL)
+    if r["title"] and r["prompt"]:
+        path.append(r["prompt"], DIM)
+    path.truncate(path_width, overflow="ellipsis")
+    return [Text(r["title"] or r["prompt"] or r["sid"][:8], FG if lv else FG_DARK, overflow="ellipsis", no_wrap=True),
+            path, Text(r["machine"] or "local", CYAN if lv else DIM),
+            live_text([lv]) if lv else Text("closed", DIM),
+            Text("now" if lv else ago(r["seen"]), DIM)]
 
 
-    BINDINGS = [
-        Binding("enter", "open", "open", priority=True), Binding("slash", "filter", "filter", key_display="/"),
-        Binding("m", "app.mark", "mark"), Binding("x", "forget", "forget"), Binding("H", "hidden", "hidden"),
-        Binding("o", "only_closed", "only closed"), Binding("e", "app.project_form", "edit"),
-        Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
-        Binding("l,right", "open", show=False),
-        Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
-        Binding("r", "app.run_now", "run"), Binding("b", "app.budget", "budget"), Binding("c", "app.accounts", "accounts"),
-        Binding("s", "app.settings", "settings"), Binding("S", "app.edit_config", show=False),
-        Binding("space", "app.toggle_project", "pause", show=False), Binding("u", "app.unblock", "unblock", show=False),
-        Binding("A", "app.cycle_account", "account", show=False), Binding("L", "app.show_log", "log", show=False),
-        Binding("p", "app.pause_all", "pause all", show=False),
-        Binding("R", "app.refresh", "refresh", show=False), Binding("escape", "escape", show=False),
-        *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
-        Binding("N", "note", show=False), Binding("P", "promote", show=False), Binding("M", "move", show=False),
-        Binding("greater_than_sign", "suggest", show=False), Binding("K", "kill", show=False),
-    ]
+def query_parts(app, text):
+    """(machines named by @words or None, the other words joined) of a filter text."""
+    words = text.lower().split()
+    at = [w[1:] for w in words if w.startswith("@") and len(w) > 1]
+    machines = [h for h in app.hosts if any(h.lower().startswith(a) for a in at)] if at else None
+    return machines, " ".join(w for w in words if not w.startswith("@")), bool(at)
 
-    @property
-    def KEYS(self):
-        """Only the keys that apply to the cursor row and the current view."""
-        sp = self.space()
-        _, p = self.app.marked(sp) if sp else (None, None)
-        ib = self.inbox_cur()
-        k = [("j k", "move"), ("l ⏎", "open")] if sp or ib else []
-        if ib:
-            k += [("N", "note"), ("P", "promote to project")]
-            if ib.get("suggest"):
-                k.append((">", f"move to {folder_name(ib['suggest'])}"))
-            k.append(("M", "move"))
-            if ib["live"] and ib["live"]["state"] == "idle":
-                k.append(("K", "kill"))
-            if not ib["live"]:
-                k.append(("x", "unhide" if ib["sid"] in self.app.mem["done"] else "done (hide)"))
-        k += [("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
-        if len(self.app.hosts) > 1:
-            k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
-        if self.query_text or self.query_one("#filter").display:
-            k.append(("esc", "cancel filter"))
-        if sp:
-            k.append(("m", "unmark" if p else "mark for autorun"))
-            if not self.app.live.get(sp["key"]):
-                k.append(("x", "forget"))
-        if self.hidden or self.show_all:
-            k.append(("H", "recent only" if self.show_all else "show hidden"))
-        if p:
-            k += [("- +", "prio"), ("spc", "pause"), ("r", "run"), ("e", "edit")]
-            if p.get("blocked"):
-                k.append(("u", "unblock"))
-            k += [("A", "account"), ("L", "log")]
-        return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("S", "edit config"), ("p", "pause all"),
-                    ("q", "close")]
 
-    rows: list = []
-    query_text = ""
-    show_all = False
-    only_closed = False
-    machine = None  # hosts.toml name shown alone (number keys, or @name in the filter), None = all
-    hidden = 0
+class InboxRows:
+    """Inbox session rows and their keys, shared by the home screen (search hits) and InboxScreen.
 
-    def compose(self) -> ComposeResult:
-        yield Static(id="crumb", classes="top")
-        yield Overview(id="overview")
-        yield Table(id="projects")
-        yield Input(placeholder="filter by name or path, @machine (esc clears)", id="filter")
-        yield KeyBar()
-
-    def on_mount(self):
-        self.rows: list[str] = []
-        self.query_one("#filter").display = False
-        self.query_one(DataTable).border_title = "projects (folders)"
-        try:  # the last machine filter, kept across popup openings
-            m = json.loads(core.state("hub_view.json").read_text()).get("machine")
-            self.machine = m if m in self.app.hosts else None
-        except (OSError, ValueError, AttributeError):
-            pass
-        self.width_ = 0
-        self.refresh_view()
-        self.query_one(DataTable).focus()
-
-    def on_resize(self, ev):
-        self.refresh_view()
-
-    def on_screen_resume(self):
-        self.refresh_view()
-
-    def columns(self, width):
-        """(key, title, width) with the name and path columns taking the spare room."""
-        fixed = [("machine", "machine", 8), ("live", "live", 18), ("seen", "seen", 7), ("today", "today", 6),
-                 ("prio", "priority", 11), ("autorun", "autorun", 8)]
-        spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
-        name = max(12, min(24, spare // 2))
-        return [("name", "project", name), ("path", "path", max(10, spare - name))] + fixed
-
-    def refresh_view(self):
-        app = self.app
-        n_on = sum(1 for h in app.hosts if app.data[h]["ok"])
-        upd = f"updated {int(time.time() - app.updated)}s ago" if app.updated else "loading"
-        self.query_one("#crumb", Static).update(crumb("projects", right=f"{n_on}/{len(app.hosts)} machines online · {upd}"))
-        self.query_one(Overview).refresh(layout=True)
-        t = self.query_one(DataTable)
-        cols = self.columns(self.size.width)
-        if self.width_ != (cols[0][2], cols[1][2]):
-            t.clear(columns=True)
-            for k, title, w in cols:
-                t.add_column(title, key=k, width=w)
-            self.width_ = (cols[0][2], cols[1][2])
-        keep = self.rows[t.cursor_row] if 0 <= t.cursor_row < len(self.rows) else None
-        t.clear()
-        self.rows = []
-        words = self.query_text.lower().split()
-        at = [w[1:] for w in words if w.startswith("@") and len(w) > 1]
-        q = " ".join(w for w in words if not w.startswith("@"))
-        machines = [h for h in app.hosts if any(h.lower().startswith(a) for a in at)] if at else None
-        if self.machine and not at:
-            machines = [self.machine]
-        hidden = 0
-        self.irows = {}
-        ib, older = [], 0
-        cutoff = time.time() - app.RECENT_DAYS * 86400
-        for r in app.inbox_rows():
-            if machines is not None and r["host"] not in machines:
-                continue
-            if self.only_closed and r["live"]:
-                continue
-            if q and not any(q in (x or "").lower() for x in (r["title"], r["prompt"], r["note"])):
-                continue
-            if not r["live"] and (_ts(r["seen"]) < cutoff or r["sid"] in app.mem["done"]) and not self.show_all:
-                older += 1
-                continue
-            ib.append(r)
-        if not (self.show_all or q):  # keep the projects in view: live sessions plus the newest few past ones
-            past = [r for r in ib if not r["live"]]
-            extra = past[app.inbox_shown:]  # hosts.toml `inbox_shown`
-            ib = [r for r in ib if r not in extra]
-            older += len(extra)
-        hidden += older
-        if ib or older:
-            folders_ = sorted({r["inbox"] for r in ib})
-            t.add_row(Text("inbox", f"bold {MAGENTA}"), Text(" · ".join(short_path(x, 40) for x in folders_)
-                                                            or "", DIM), *[""] * (len(cols) - 2))
-            self.rows.append("hdr:inbox")
-            for r in ib:
-                lv = r["live"]
-                path = Text()
-                if r["note"]:
-                    path.append(r["note"] + "  ", AMBER)
-                if r.get("suggest"):
-                    path.append(f"→ {folder_name(r['suggest'])}?  ", TEAL)
-                if r["title"] and r["prompt"]:
-                    path.append(r["prompt"], DIM)
-                path.truncate(cols[1][2], overflow="ellipsis")
-                t.add_row(Text(r["title"] or r["prompt"] or r["sid"][:8], FG if lv else FG_DARK, overflow="ellipsis",
-                               no_wrap=True),
-                          path, Text(r["machine"] or "local", CYAN if lv else DIM),
-                          live_text([lv]) if lv else Text("closed", DIM),
-                          Text("now" if lv else ago(r["seen"]), DIM), "", "", "")
-                self.rows.append(r["key"])
-                self.irows[r["key"]] = r
-            if older:
-                t.add_row(Text(f"+{older} more", DIM), Text("H shows them", DIM), *[""] * (len(cols) - 2))
-                self.rows.append("hdr:older")
-            t.add_row(Text("projects", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
-            self.rows.append("hdr:projects")
-        for sp in app.folder_rows():
-            if app.in_inbox(sp):
-                continue
-            if not sp["visible"] and not self.show_all:
-                hidden += 1
-                continue
-            live = sp.get("agents") is not None
-            if self.only_closed and live:
-                continue
-            if machines is not None and host_of(sp["machine"]) not in machines:
-                continue
-            if q and q not in sp["name"].lower() and q not in sp["path"].lower():
-                continue
-            h, p = app.marked(sp)
-            s = app.summ.get(h, {}).get(p["name"], {}) if p else {}
-            dim = None if live else DIM
-            st = (p["state"] if app.data[h]["ok"] is not False else "offline") if p else None
-            gone = "forgotten" if sp.get("forgotten") else "closed"
-            cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
-                     Text(sp["machine"] or "local", dim or CYAN),
-                     (live_text(sp["agents"]) if sp["agents"] else Text("shell only", DIM)) if live else Text(gone, DIM),
-                     Text("now" if live else ago(sp.get("seen")), DIM),
-                     Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
-                     (bar(p["priority"], 100, 6, color=MAGENTA).append(f" {p['priority']:>3}", FG)
-                      if p and p["enabled"] else Text("")),
-                     state_text(st) if st else Text("")]
-            t.add_row(*cells)
-            self.rows.append(sp["key"])
-        if keep in self.rows:
-            t.move_cursor(row=self.rows.index(keep))
-        elif self.rows and self.rows[t.cursor_row if 0 <= t.cursor_row < len(self.rows) else 0].startswith("hdr:"):
-            first = next((i for i, k in enumerate(self.rows) if not k.startswith("hdr:")), 0)
-            t.move_cursor(row=first)
-        if self.rows and all(k.startswith("hdr:") for k in self.rows[:t.cursor_row]):
-            t.scroll_to(y=0, animate=False)  # keep the inbox heading above the first row in view
-        self.hidden = hidden
-        extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
-            (["closed only"] if self.only_closed else [])
-        t.border_title = " · ".join(["projects", *extra]) if extra else "projects (folders)"
-        t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
-                             "no project folders yet" if not self.rows else
-                             f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
-        self.query_one(KeyBar).refresh(layout=True)
-
-    def on_data_table_row_highlighted(self, ev):
-        self.query_one(KeyBar).refresh(layout=True)
-
-    def space(self):
-        t = self.query_one(DataTable)
-        return self.app.mem["folders"].get(self.rows[t.cursor_row]) if 0 <= t.cursor_row < len(self.rows) else None
+    The screen has `rows` (row keys, in table order), `irows` (row key -> inbox_rows() dict)
+    and a DataTable, and calls `refresh_view` to redraw.
+    """
 
     irows: dict = {}
 
@@ -376,6 +189,36 @@ class HomeScreen(Screen):
         """The inbox session under the cursor (see AutorunApp.inbox_rows), or None."""
         t = self.query_one(DataTable)
         return self.irows.get(self.rows[t.cursor_row]) if 0 <= t.cursor_row < len(self.rows) else None
+
+    def inbox_select(self, machines, q, show_all, only_closed):
+        """(rows to list, number folded away): sessions that match the filter.
+
+        Closed ones older than recent_days or marked done are folded unless `show_all`.
+        """
+        app = self.app
+        ib, older = [], 0
+        cutoff = time.time() - app.RECENT_DAYS * 86400
+        for r in app.inbox_rows():
+            if machines is not None and r["host"] not in machines:
+                continue
+            if only_closed and r["live"]:
+                continue
+            if q and not any(q in (x or "").lower() for x in (r["title"], r["prompt"], r["note"])):
+                continue
+            if not r["live"] and (_ts(r["seen"]) < cutoff or r["sid"] in app.mem["done"]) and not show_all:
+                older += 1
+                continue
+            ib.append(r)
+        return ib, older
+
+    def check_action(self, action, parameters):
+        """Enter in an inline prompt submits the prompt, it does not open the row."""
+        return not (action in ("open", "jump") and isinstance(getattr(self.app.focused, "parent", None), InlinePrompt))
+
+    def open_inbox(self, r):
+        """Enter on an inbox row: focus the live session, or resume the past one."""
+        self.app.jump(r["folder_key"], r["live"], None if r["live"] else self.app.session_argv(
+            r["folder_key"], {"id": r["sid"], "profile_account": (r["s"] or {}).get("profile_account")}))
 
     def action_note(self):
         r = self.inbox_cur()
@@ -427,20 +270,30 @@ class HomeScreen(Screen):
                 app.prompt(f"path on {r['machine'] or 'local'}: ", f"{app.projects_dir.rstrip('/')}/{name}", got_path)
         app.prompt("promote to project · name: ", slug(r["title"] or r["prompt"] or r["sid"][:8]), got_name)
 
-    def action_cursor(self, d):
-        """j/k: next or previous row, skipping the section headings."""
-        t = self.query_one(DataTable)
-        i = t.cursor_row + d
-        while 0 <= i < len(self.rows) and self.rows[i].startswith("hdr:"):
-            i += d
-        if 0 <= i < len(self.rows):
-            t.move_cursor(row=i)
-
-    def action_hidden(self):
-        if not (self.hidden or self.show_all):
-            return self.app.notify("nothing is hidden")
-        self.show_all = not self.show_all
+    def inbox_done(self, r):
+        """x on an inbox row: hide a closed session from the inbox (H shows it, x again brings it back)."""
+        done = self.app.mem["done"]
+        if r["live"]:
+            return self.app.notify("this session is still running; K kills it first", severity="warning")
+        if done.pop(r["sid"], None):
+            self.app.notify(f"back in the inbox: {r['title'] or r['sid'][:8]}")
+        else:
+            done[r["sid"]] = now_iso()
+            self.app.notify(f"done: {r['title'] or r['sid'][:8]} (H shows it, x brings it back)")
+        self.app.save_mem()
         self.refresh_view()
+
+    def inbox_keys(self, ib):
+        """Key bar items for the inbox session `ib` under the cursor."""
+        k = [("N", "note"), ("P", "promote to project")]
+        if ib.get("suggest"):
+            k.append((">", f"move to {folder_name(ib['suggest'])}"))
+        k.append(("M", "move"))
+        if ib["live"] and ib["live"]["state"] == "idle":
+            k.append(("K", "kill"))
+        if not ib["live"]:
+            k.append(("x", "unhide" if ib["sid"] in self.app.mem["done"] else "done (hide)"))
+        return k
 
     def action_machine(self, i):
         """0: all machines; 1-9: the i-th host in hosts.toml; the active one again: all."""
@@ -454,6 +307,239 @@ class HomeScreen(Screen):
             pass
         self.refresh_view()
 
+    def action_cursor(self, d):
+        """j/k: next or previous row, skipping the section headings."""
+        t = self.query_one(DataTable)
+        i = t.cursor_row + d
+        while 0 <= i < len(self.rows) and self.rows[i].startswith("hdr:"):
+            i += d
+        if 0 <= i < len(self.rows):
+            self.moved = True
+            t.move_cursor(row=i)
+
+    def on_key(self, ev):
+        if ev.key in ("up", "down", "pageup", "pagedown", "home", "end"):
+            self.moved = True
+
+    def on_click(self, ev):
+        self.moved = True
+
+    def action_filter(self):
+        f = self.query_one("#filter", Input)
+        f.display = True
+        f.focus()
+
+    def on_input_changed(self, ev: Input.Changed):
+        if ev.input.id == "filter":
+            self.query_text = ev.value.strip()
+            self.moved = False
+            self.refresh_view()
+
+    def on_data_table_row_highlighted(self, ev):
+        self.query_one(KeyBar).refresh(layout=True)
+
+    def on_screen_resume(self):
+        self.refresh_view()
+
+    def on_resize(self, ev):
+        self.refresh_view()
+
+
+class HomeScreen(InboxRows, Screen):
+    """Project folders on all machines, waiting-for-you first; recent closed ones dimmed below.
+
+    The inbox is one summary row above the projects (Enter or `i` opens InboxScreen); a filter text
+    also lists the matching inbox sessions under it.
+    """
+
+    BINDINGS = [
+        Binding("enter", "open", "open", priority=True), Binding("slash", "filter", "filter", key_display="/"),
+        Binding("m", "app.mark", "mark"), Binding("x", "forget", "forget"), Binding("H", "hidden", "hidden"),
+        Binding("o", "only_closed", "only closed"), Binding("e", "app.project_form", "edit"),
+        Binding("i", "inbox", "inbox"),
+        Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
+        Binding("l,right", "open", show=False),
+        Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
+        Binding("r", "app.run_now", "run"), Binding("b", "app.budget", "budget"), Binding("c", "app.accounts", "accounts"),
+        Binding("s", "app.settings", "settings"), Binding("S", "app.edit_config", show=False),
+        Binding("space", "app.toggle_project", "pause", show=False), Binding("u", "app.unblock", "unblock", show=False),
+        Binding("A", "app.cycle_account", "account", show=False), Binding("L", "app.show_log", "log", show=False),
+        Binding("p", "app.pause_all", "pause all", show=False),
+        Binding("R", "app.refresh", "refresh", show=False), Binding("escape", "escape", show=False),
+        *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
+        Binding("N", "note", show=False), Binding("P", "promote", show=False), Binding("M", "move", show=False),
+        Binding("greater_than_sign", "suggest", show=False), Binding("K", "kill", show=False),
+    ]
+
+    @property
+    def KEYS(self):
+        """Only the keys that apply to the cursor row and the current view."""
+        sp = self.space()
+        _, p = self.app.marked(sp) if sp else (None, None)
+        ib = self.inbox_cur()
+        k = [("j k", "move"), ("l ⏎", "open")] if sp or ib or self.on_summary() else []
+        if ib:
+            k += self.inbox_keys(ib)
+        k += [("i", "inbox"), ("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
+        if len(self.app.hosts) > 1:
+            k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
+        if self.query_text or self.query_one("#filter").display:
+            k.append(("esc", "cancel filter"))
+        if sp:
+            k.append(("m", "unmark" if p else "mark for autorun"))
+            if not self.app.live.get(sp["key"]):
+                k.append(("x", "forget"))
+        if self.hidden or self.show_all:
+            k.append(("H", "recent only" if self.show_all else "show hidden"))
+        if p:
+            k += [("- +", "prio"), ("spc", "pause"), ("r", "run"), ("e", "edit")]
+            if p.get("blocked"):
+                k.append(("u", "unblock"))
+            k += [("A", "account"), ("L", "log")]
+        return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("S", "edit config"), ("p", "pause all"),
+                    ("q", "close")]
+
+    rows: list = []
+    query_text = ""
+    show_all = False
+    only_closed = False
+    machine = None  # hosts.toml name shown alone (number keys, or @name in the filter), None = all
+    hidden = 0
+    moved = False  # the user moved the cursor: refreshes keep it on its row, else it stays on the first project
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="crumb", classes="top")
+        yield Overview(id="overview")
+        yield Table(id="projects")
+        yield Input(placeholder="filter by name or path, @machine (esc clears)", id="filter")
+        yield KeyBar()
+
+    def on_mount(self):
+        self.rows: list[str] = []
+        self.query_one("#filter").display = False
+        self.query_one(DataTable).border_title = "projects (folders)"
+        try:  # the last machine filter, kept across popup openings
+            m = json.loads(core.state("hub_view.json").read_text()).get("machine")
+            self.machine = m if m in self.app.hosts else None
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.width_ = 0
+        self.refresh_view()
+        self.query_one(DataTable).focus()
+
+    def columns(self, width):
+        """(key, title, width) with the name and path columns taking the spare room."""
+        fixed = [("machine", "machine", 8), ("live", "live", 18), ("seen", "seen", 7), ("today", "today", 6),
+                 ("prio", "priority", 11), ("autorun", "autorun", 8)]
+        spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
+        name = max(12, min(24, spare // 2))
+        return [("name", "project", name), ("path", "path", max(10, spare - name))] + fixed
+
+    def inbox_summary(self, machines):
+        """The one inbox line: counts of the sessions on the machines shown (done and older ones left out)."""
+        ib, _ = self.inbox_select(machines, "", False, False)
+        live = [r["live"] for r in ib if r["live"]]
+        t = Text(f"{len(ib)} session{'s' if len(ib) != 1 else ''}", FG)
+        t.append(f", {len(live)} live", FG if live else DIM)
+        for state, color in (("waiting", AMBER), ("working", BLUE)):
+            n = sum(1 for a in live if a["state"] == state)
+            if n:
+                t.append(f" ({n} {state})" if len(live) == n else f", {n} {state}", color)
+        return t
+
+    def refresh_view(self):
+        app = self.app
+        n_on = sum(1 for h in app.hosts if app.data[h]["ok"])
+        upd = f"updated {int(time.time() - app.updated)}s ago" if app.updated else "loading"
+        self.query_one("#crumb", Static).update(crumb("projects", right=f"{n_on}/{len(app.hosts)} machines online · {upd}"))
+        self.query_one(Overview).refresh(layout=True)
+        t = self.query_one(DataTable)
+        cols = self.columns(self.size.width)
+        if self.width_ != (cols[0][2], cols[1][2]):
+            t.clear(columns=True)
+            for k, title, w in cols:
+                t.add_column(title, key=k, width=w)
+            self.width_ = (cols[0][2], cols[1][2])
+        keep = self.rows[t.cursor_row] if self.moved and 0 <= t.cursor_row < len(self.rows) else None
+        t.clear()
+        self.rows = []
+        machines, q, at = query_parts(app, self.query_text)
+        if self.machine and not at:
+            machines = [self.machine]
+        hidden = 0
+        self.irows = {}
+        ib, older = self.inbox_select(machines, q, self.show_all, self.only_closed) if q else ([], 0)
+        hidden += older
+        if app.inbox_rows() or app.inbox:
+            t.add_row(Text("inbox", f"bold {MAGENTA}"), self.inbox_summary(machines), *[""] * (len(cols) - 2))
+            self.rows.append("sum:inbox")
+            for r in ib:
+                t.add_row(*inbox_cells(r, cols[1][2]), "", "", "")
+                self.rows.append(r["key"])
+                self.irows[r["key"]] = r
+            t.add_row(Text("projects", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
+            self.rows.append("hdr:projects")
+        for sp in app.folder_rows():
+            if app.in_inbox(sp):
+                continue
+            if not sp["visible"] and not self.show_all:
+                hidden += 1
+                continue
+            live = sp.get("agents") is not None
+            if self.only_closed and live:
+                continue
+            if machines is not None and host_of(sp["machine"]) not in machines:
+                continue
+            if q and q not in sp["name"].lower() and q not in sp["path"].lower():
+                continue
+            h, p = app.marked(sp)
+            s = app.summ.get(h, {}).get(p["name"], {}) if p else {}
+            dim = None if live else DIM
+            st = (p["state"] if app.data[h]["ok"] is not False else "offline") if p else None
+            gone = "forgotten" if sp.get("forgotten") else "closed"
+            cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
+                     Text(sp["machine"] or "local", dim or CYAN),
+                     (live_text(sp["agents"]) if sp["agents"] else Text("shell only", DIM)) if live else Text(gone, DIM),
+                     Text("now" if live else ago(sp.get("seen")), DIM),
+                     Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
+                     (bar(p["priority"], 100, 6, color=MAGENTA).append(f" {p['priority']:>3}", FG)
+                      if p and p["enabled"] else Text("")),
+                     state_text(st) if st else Text("")]
+            t.add_row(*cells)
+            self.rows.append(sp["key"])
+        if keep in self.rows:
+            t.move_cursor(row=self.rows.index(keep))
+        else:  # the first project row, or the first row that is not a heading
+            first = next((i for i, k in enumerate(self.rows) if k in app.mem["folders"] and not k.startswith("inbox:")),
+                         next((i for i, k in enumerate(self.rows) if k != "sum:inbox" and not k.startswith("hdr:")), 0))
+            t.move_cursor(row=first)
+            t.scroll_to(y=0, animate=False)  # keep the inbox line above the first project in view
+        self.hidden = hidden
+        extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
+            (["closed only"] if self.only_closed else [])
+        t.border_title = " · ".join(["projects", *extra]) if extra else "projects (folders)"
+        t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
+                             "no project folders yet" if not self.rows else
+                             f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
+        self.query_one(KeyBar).refresh(layout=True)
+
+    def space(self):
+        t = self.query_one(DataTable)
+        return self.app.mem["folders"].get(self.rows[t.cursor_row]) if 0 <= t.cursor_row < len(self.rows) else None
+
+    def on_summary(self):
+        t = self.query_one(DataTable)
+        return 0 <= t.cursor_row < len(self.rows) and self.rows[t.cursor_row] == "sum:inbox"
+
+    def action_inbox(self):
+        self.app.push_screen(InboxScreen())
+
+    def action_hidden(self):
+        if not (self.hidden or self.show_all):
+            return self.app.notify("nothing is hidden")
+        self.show_all = not self.show_all
+        self.refresh_view()
+
     def action_only_closed(self):
         """o: show only folders without a live terminal (combines with the text filter)."""
         self.only_closed = not self.only_closed
@@ -464,35 +550,23 @@ class HomeScreen(Screen):
         sp = self.space()
         return self.app.marked(sp) if sp else (None, None)
 
-    def check_action(self, action, parameters):
-        """Enter in an inline prompt submits the prompt, it does not open the row."""
-        return not (action in ("open", "jump") and isinstance(getattr(self.app.focused, "parent", None), InlinePrompt))
-
     def action_open(self):
         if self.query_one("#filter").has_focus:
             return self.query_one(DataTable).focus()
         sp = self.space()
         if sp:
             return self.app.push_screen(ProjectScreen(sp["key"]))
+        if self.on_summary():
+            return self.action_inbox()
         r = self.inbox_cur()
         if r:
-            self.app.jump(r["folder_key"], r["live"], None if r["live"] else self.app.session_argv(
-                r["folder_key"], {"id": r["sid"], "profile_account": (r["s"] or {}).get("profile_account")}))
-
-    def action_filter(self):
-        f = self.query_one("#filter", Input)
-        f.display = True
-        f.focus()
-
-    def on_input_changed(self, ev: Input.Changed):
-        if ev.input.id == "filter":
-            self.query_text = ev.value.strip()
-            self.refresh_view()
+            self.open_inbox(r)
 
     def action_escape(self):
         if self.query_text or self.query_one("#filter").display:
             f = self.query_one("#filter", Input)
             f.value, f.display, self.query_text = "", False, ""
+            self.moved = False
             self.query_one(DataTable).focus()
             self.refresh_view()
 
@@ -512,19 +586,137 @@ class HomeScreen(Screen):
         self.refresh_view()
 
 
-    def inbox_done(self, r):
-        """x on an inbox row: hide a closed session from the inbox (H shows it, x again brings it back)."""
-        done = self.app.mem["done"]
-        if r["live"]:
-            return self.app.notify("this session is still running; K kills it first", severity="warning")
-        if done.pop(r["sid"], None):
-            self.app.notify(f"back in the inbox: {r['title'] or r['sid'][:8]}")
-        else:
-            done[r["sid"]] = now_iso()
-            self.app.notify(f"done: {r['title'] or r['sid'][:8]} (H shows it, x brings it back)")
-        self.app.save_mem()
+class InboxScreen(InboxRows, Screen):
+    """Every inbox session on the machines shown: live first, then the newest closed ones."""
+
+    BINDINGS = [
+        Binding("enter", "open", "open", priority=True), Binding("l,right", "open", show=False),
+        Binding("h,left", "back", show=False), Binding("slash", "filter", "filter", key_display="/"),
+        Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
+        Binding("x", "forget", show=False), Binding("H", "hidden", show=False), Binding("o", "only_closed", show=False),
+        Binding("N", "note", show=False), Binding("P", "promote", show=False), Binding("M", "move", show=False),
+        Binding("greater_than_sign", "suggest", show=False), Binding("K", "kill", show=False),
+        Binding("R", "app.refresh", show=False), Binding("escape", "escape", show=False),
+        *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
+    ]
+
+    rows: list = []
+    query_text = ""
+    show_all = False
+    only_closed = False
+    machine = None
+    hidden = 0
+    moved = False
+
+    @property
+    def KEYS(self):
+        ib = self.inbox_cur()
+        k = [("j k", "move"), ("l ⏎", "open")] if ib else []
+        k.append(("h ⌫", "back"))
+        if ib:
+            k += self.inbox_keys(ib)
+        k += [("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
+        if len(self.app.hosts) > 1:
+            k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
+        if self.query_text or self.query_one("#filter").display:
+            k.append(("esc", "cancel filter"))
+        if self.hidden or self.show_all:
+            k.append(("H", "recent only" if self.show_all else "show hidden"))
+        return k + [("q", "close")]
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="crumb", classes="top")
+        yield Table(id="inbox")
+        yield Input(placeholder="filter by title, prompt or note, @machine (esc clears)", id="filter")
+        yield KeyBar()
+
+    def on_mount(self):
+        self.rows: list[str] = []
+        self.irows = {}
+        self.query_one("#filter").display = False
+        home = next(s for s in self.app.screen_stack if isinstance(s, HomeScreen))
+        self.machine = home.machine
+        self.width_ = 0
+        self.refresh_view()
+        self.query_one(DataTable).focus()
+
+    def columns(self, width):
+        fixed = [("machine", "machine", 8), ("live", "live", 18), ("seen", "seen", 7)]
+        spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3
+        name = max(12, min(40, spare // 2))
+        return [("name", "session", name), ("path", "note / suggestion / first prompt", max(10, spare - name))] + fixed
+
+    def refresh_view(self):
+        app = self.app
+        self.query_one("#crumb", Static).update(crumb("inbox"))
+        t = self.query_one(DataTable)
+        cols = self.columns(self.size.width)
+        if self.width_ != (cols[0][2], cols[1][2]):
+            t.clear(columns=True)
+            for k, title, w in cols:
+                t.add_column(title, key=k, width=w)
+            self.width_ = (cols[0][2], cols[1][2])
+        keep = self.rows[t.cursor_row] if 0 <= t.cursor_row < len(self.rows) else None
+        t.clear()
+        self.rows, self.irows = [], {}
+        machines, q, at = query_parts(app, self.query_text)
+        if self.machine and not at:
+            machines = [self.machine]
+        ib, older = self.inbox_select(machines, q, self.show_all, self.only_closed)
+        for r in ib:
+            t.add_row(*inbox_cells(r, cols[1][2]))
+            self.rows.append(r["key"])
+            self.irows[r["key"]] = r
+        if older:
+            t.add_row(Text(f"+{older} more", DIM), Text("H shows them", DIM), *[""] * (len(cols) - 2))
+            self.rows.append("hdr:older")
+        if keep in self.rows:
+            t.move_cursor(row=self.rows.index(keep))
+        elif self.rows:
+            t.move_cursor(row=0)
+        self.hidden = older
+        extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
+            (["closed only"] if self.only_closed else [])
+        t.border_title = " · ".join(["inbox", *extra])
+        folders_ = sorted({r["inbox"] for r in ib})
+        t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
+                             " · ".join(short_path(x, 40) for x in folders_) if ib else "no inbox sessions")
+        self.query_one(KeyBar).refresh(layout=True)
+
+    def action_back(self):
+        self.app.pop_screen()
+
+    def action_hidden(self):
+        if not (self.hidden or self.show_all):
+            return self.app.notify("nothing is hidden")
+        self.show_all = not self.show_all
         self.refresh_view()
 
+    def action_only_closed(self):
+        self.only_closed = not self.only_closed
+        self.refresh_view()
+
+    def action_open(self):
+        if self.query_one("#filter").has_focus:
+            return self.query_one(DataTable).focus()
+        r = self.inbox_cur()
+        if r:
+            self.open_inbox(r)
+
+    def action_escape(self):
+        """Esc cancels an active filter first, then goes back."""
+        if self.query_text or self.query_one("#filter").display:
+            f = self.query_one("#filter", Input)
+            f.value, f.display, self.query_text = "", False, ""
+            self.query_one(DataTable).focus()
+            self.refresh_view()
+        else:
+            self.action_back()
+
+    def action_forget(self):
+        r = self.inbox_cur()
+        if r:
+            self.inbox_done(r)
 
 # ---------------------------------------------------------------- project
 class ProjectScreen(Screen):
@@ -1828,7 +2020,6 @@ class AutorunApp(App):
     def view_settings(self, cfg):
         """hosts.toml settings that take effect without a restart."""
         self.RECENT_DAYS = int(cfg["recent_days"])
-        self.inbox_shown = int(cfg["inbox_shown"])
         self.sync_cmd = cfg["sync_cmd"]  # shown when a move's target folder is missing on the other machine
         self.projects_dir = cfg["projects_dir"]  # default parent folder of a promoted inbox session
 

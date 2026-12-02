@@ -114,7 +114,7 @@ remote_cmd = "~/.local/bin/perchd"        # optional
 hc_cmd = "hc"                             # optional: the hc (herdr-core) command
 ```
 
-The other hub settings (`projects_dir`, `recent_days`, `inbox_shown`,
+The other hub settings (`projects_dir`, `recent_days`,
 `sync_cmd`) are in the example under "Configuration".
 
 Start the hub with `perchd tui` in any terminal, or as an hc-tui popup (see
@@ -219,6 +219,7 @@ question in the key bar: y yes · n (or Esc) no.
 |---|---|
 | l, →, Enter | open the folder |
 | / | filter by name or path (Esc clears it) |
+| i | open the inbox screen (also Enter or l on the inbox line) |
 | o | only closed folders (no live terminal) / all; combines with / |
 | 0 / 1-9 | all machines / only the n-th machine in hosts.toml (again: all); `@name` in the filter does the same |
 | m | mark for autorun (or unmark) |
@@ -258,15 +259,18 @@ raw terminal screen.
 ## Inbox
 
 The config key `inbox` (default `[]`, for example `["~/assistant"]`) lists folders where you
-start loose questions. The home screen shows them as an "inbox" group at the
-top, one row per session (title or first prompt, note, machine, live state,
-age), not as folder rows. Live sessions and the 8 newest past ones from the
-last 14 days are listed (hosts.toml `inbox_shown`, `recent_days`); the rest are
-folded into "+N more", and H shows them. The filter also matches titles, first prompts and
-notes.
+start loose questions. The home screen shows them as one line above the projects
+(`inbox  9 sessions, 1 live`, with waiting and working counts). Enter, l or `i` on
+the home screen opens the inbox screen: one row per session (title or first prompt,
+note, machine, live state, age), live ones first. Sessions from the last 14 days
+are listed (hosts.toml `recent_days`); older ones and ones marked done are folded
+into "+N more", and H shows them. `/` filters by title, first prompt and note, `0-9`
+by machine, h, left or Esc go back. A filter text on the home screen also lists the
+matching inbox sessions under the inbox line, with the same keys.
 
 | Inbox row | |
 |---|---|
+| x | mark a closed session done (hidden; H shows it, x again restores it) |
 | Enter | focus the live session, or resume the past one |
 | P | promote to a project: name (default: a slug of the title), then the folder (default `~/projects/NAME`, hosts.toml `projects_dir`), then `git init?` y/n. The hub makes the folder, moves the session there and resumes it in a new space named after the folder |
 | > | move the session to the suggested project (after y) |
@@ -416,7 +420,6 @@ values shown are the defaults unless marked "example".
 
 # projects_dir = "~/projects"                   # default parent folder when an inbox session becomes a project
 # recent_days = 14                              # closed folders and inbox sessions older than this are folded
-# inbox_shown = 8                               # past inbox sessions listed before "+N more"
 
 # Shown when a session moves to a folder that does not exist on the other machine.
 # {path}: source folder, {source}: its machine, {host}: target machine, {target}: target folder.
