@@ -419,6 +419,7 @@ class HomeScreen(InboxRows, Screen):
         yield Overview(id="overview")
         with Vertical(id="projbox"):  # the box with the title; the strip and the table share it
             yield Static(id="inbox-sum")
+            yield Static(id="proj-sum")
             yield Table(id="projects")
         yield Input(placeholder="filter by name or path, @machine (esc clears)", id="filter")
         yield KeyBar()
@@ -497,6 +498,7 @@ class HomeScreen(InboxRows, Screen):
                 self.irows[r["key"]] = r
             t.add_row(Text("projects", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
             self.rows.append("hdr:projects")
+        n_proj = n_live = 0
         for sp in app.folder_rows():
             if app.in_inbox(sp):
                 continue
@@ -525,6 +527,10 @@ class HomeScreen(InboxRows, Screen):
                      state_text(st) if st else Text("")]
             t.add_row(*cells)
             self.rows.append(sp["key"])
+            n_proj += 1
+            n_live += live
+        line = Text("projects  ", f"bold {MAGENTA}").append(f"{n_proj} folder{'s' if n_proj != 1 else ''}", FG)
+        self.query_one("#proj-sum", Static).update(line.append(f", {n_live} live", FG if n_live else DIM))
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
         else:  # the first row that is not a heading
@@ -1138,6 +1144,7 @@ class AutorunApp(App):
         border-title-color: $tn-blue; border-subtitle-color: $tn-comment; }
     #projbox DataTable, #projbox DataTable:focus { border: none; scrollbar-size-horizontal: 0; }
     #inbox-sum { height: 2; background: $tn-bg; border-bottom: solid $tn-border; padding: 0 1; }
+    #proj-sum { height: 1; background: $tn-bg; padding: 0 1; }
     DataTable { background: $tn-bg; border: round $tn-border; height: 1fr; scrollbar-size-vertical: 1;
         border-title-color: $tn-blue; border-subtitle-color: $tn-comment; }
     DataTable:focus { border: round $tn-border; background-tint: $tn-bg 0%; }
