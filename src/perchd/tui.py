@@ -458,7 +458,10 @@ class HomeScreen(InboxRows, Screen):
         app = self.app
         n_on = sum(1 for h in app.hosts if app.data[h]["ok"])
         upd = f"updated {int(time.time() - app.updated)}s ago" if app.updated else "loading"
-        self.query_one("#crumb", Static).update(crumb("projects", right=f"{n_on}/{len(app.hosts)} machines online · {upd}"))
+        head = crumb("projects", right=f"{n_on}/{len(app.hosts)} machines online · {upd}")
+        if self.machine:
+            head.append(f"   showing only {self.machine}: 0 shows all", f"bold {AMBER}")
+        self.query_one("#crumb", Static).update(head)
         self.query_one(Overview).refresh(layout=True)
         t = self.query_one(DataTable)
         cols = self.columns(self.size.width)
@@ -527,8 +530,8 @@ class HomeScreen(InboxRows, Screen):
             t.move_cursor(row=next((i for i, k in enumerate(self.rows) if not k.startswith("hdr:")), 0))
             t.scroll_to(y=0, animate=False)
         self.hidden = hidden
-        extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
-            (["closed only"] if self.only_closed else [])
+        extra = ([f"[bold {AMBER}]only {', '.join(machines) or 'no machine'} (0 shows all)[/]"]
+                 if machines is not None else []) + (["closed only"] if self.only_closed else [])
         box = self.query_one("#projbox")
         box.border_title = " · ".join(["projects", *extra]) if extra else "projects (folders)"
         box.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
@@ -697,8 +700,8 @@ class InboxScreen(InboxRows, Screen):
         elif self.rows:
             t.move_cursor(row=0)
         self.hidden = older
-        extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
-            (["closed only"] if self.only_closed else [])
+        extra = ([f"[bold {AMBER}]only {', '.join(machines) or 'no machine'} (0 shows all)[/]"]
+                 if machines is not None else []) + (["closed only"] if self.only_closed else [])
         t.border_title = " · ".join(["inbox", *extra])
         folders_ = sorted({r["inbox"] for r in ib})
         t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
