@@ -164,11 +164,14 @@ prompt per project or for all projects in `config.toml`.
 
 A run starts only while an account is under its limits:
 
-- `daily_cap_pct` (default 8): the allowance per day, in % of the account's
-  weekly quota, with values per account and weekday. The allowances add up
-  from the start of the account's week: on day 5 with 8% per day, autorun may
-  run while the 7-day usage (all usage, also your own) is below 40%. Unused
-  days carry forward within the week, never across the weekly reset;
+- `allowance_curve` (default `[5, 5, 5, 5, 5, 25, 50]`): the allowance per
+  day of each account's own week, in % of its weekly quota. Day 1 starts at
+  that account's weekly reset, so two accounts can be on different days. The
+  allowances add up (5, 10, 15, 20, 25, 50, 100% by day 1..7), and autorun
+  runs only while the account's total 7-day usage, your own sessions
+  included, is below the sum so far. The default leaves most of the week to
+  you and uses what is left in the last two days before the reset.
+  `[allowance."EMAIL"]` overrides single days for one account;
 - `max_5h_pct` (80) and `max_7d_pct` (95): no run while the 5-hour or 7-day
   usage is above this;
 - `max_minutes` (0): a time limit per run, 0 for none.
@@ -184,7 +187,8 @@ account.
 
 The budget screen (`b`) shows each account's week, ordered from its weekly
 reset, with the allowance per day, the sum so far (`Σ`) and the actual spend
-per day. `-` and `+` change a weekday's allowance on all machines.
+per day. `-` and `+` change the selected day (Day 1..7 of that account's week)
+on all machines.
 
 ![The budget screen: daily allowances and spend for two accounts](docs/img/budget.png)
 
@@ -224,7 +228,7 @@ run window agree when a server runs in UTC.
 ## Configuration
 
 Each machine has its own `~/.config/perchd/config.toml`: the run window,
-limits, caps and its autorun projects. `hosts.toml` holds the hub's own
+limits, allowances and its autorun projects. `hosts.toml` holds the hub's own
 settings. Every key is optional. `perchd config --example` prints both files
 with every key and its default, and `S` in the hub opens them in your editor.
 
@@ -235,11 +239,11 @@ The settings you are most likely to change:
 timezone = "Europe/Berlin"        # default: this machine's zone
 start_time = "17:00"              # autorun window, may cross midnight
 end_time = "07:00"
-daily_cap_pct = 8.0               # % of the weekly quota per account and day, adds up over the week
+allowance_curve = [5, 5, 5, 5, 5, 25, 50]  # % per day of each account's week, from its reset; adds up
 inbox = ["~/inbox"]               # folders for one-off questions
 
-[caps."alice@example.com"]        # allowance per account and weekday
-Sat = 12.0
+[allowance."alice@example.com"]   # one account's allowance on Day 6 of its week
+"6" = 30
 
 # hosts.toml (the machine that runs the hub)
 hosts = ["local", "server1"]

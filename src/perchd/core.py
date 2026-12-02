@@ -1,6 +1,6 @@
 """Scheduler core: config, usage sampling, run decisions and the runner.
 
-Accounts are named by email everywhere (caps, project pins, usage samples,
+Accounts are named by email everywhere (allowances, project pins, usage samples,
 runs), because cswap numbers differ per machine. The local cswap number is
 looked up only when `cswap run` starts. Older files keyed by number are read
 with this machine's numbering and rewritten by email (`migrate`).
@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 import tomli_w
 
 DEFAULTS = {
-    "start_time": "17:00", "end_time": "07:00", "daily_cap_pct": 8.0,
+    "start_time": "17:00", "end_time": "07:00", "allowance_curve": [5, 5, 5, 5, 5, 25, 50],
     "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 0, "paused": False,
     "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "",
     "inbox": [],
@@ -39,6 +39,7 @@ PROJECT_DEFAULTS = {
     "claude_args": ["--dangerously-skip-permissions"], "account": "auto",
 }
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+OLD_KEYS = ("daily_cap_pct", "caps")  # replaced by allowance_curve and [allowance]; kept in the file, never used
 DEFAULT_PROMPT = (
     "You are running unattended. Continue this project: find its plan the way the "
     "project keeps it (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap or plan file, open "
@@ -268,14 +269,14 @@ def by_email(key, n2e=None):
 
 
 def migrate(cfg, accs):
-    """Rewrite caps and project pins keyed by cswap number to emails (this machine's numbering).
+    """Rewrite allowances and project pins keyed by cswap number to emails (this machine's numbering).
 
     Returns True when the config changed (the caller saves it).
     """
     n2e = {a["number"]: e for e, a in accs.items()}
     changed = False
-    for k in [k for k in cfg.get("caps", {}) if k.isdigit() and k in n2e]:
-        cfg["caps"].setdefault(n2e[k], {}).update(cfg["caps"].pop(k))
+    for k in [k for k in cfg.get("allowance", {}) if k.isdigit() and k in n2e]:
+        cfg["allowance"].setdefault(n2e[k], {}).update(cfg["allowance"].pop(k))
         changed = True
     for p in cfg["projects"].values():
         a = str(p.get("account", "auto"))
@@ -375,9 +376,30 @@ def window(cfg, now):
     return inside, 0 if inside else (a - t) % 1440
 
 
-def cap_for(cfg, email, day):
-    """Allowance (% of the weekly quota) of account `email` for date `day`."""
-    return float(cfg.get("caps", {}).get(email, {}).get(DAYS[day.weekday()], cfg["daily_cap_pct"]))
+def valid_curve(v):
+    """True if `v` is a list of 7 non-negative numbers (an allowance curve)."""
+    return (isinstance(v, list) and len(v) == 7
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 for x in v))
+
+
+def allowance_for(cfg, email, n):
+    """Allowance (% of the weekly quota) of account `email` on day `n` (1..7) of its own week.
+
+    Day 1 starts at the account's weekly reset. `[allowance."email"]` key "n"
+    overrides the global `allowance_curve` for that day.
+    """
+    curve = cfg.get("allowance_curve")
+    curve = curve if valid_curve(curve) else DEFAULTS["allowance_curve"]
+    own = cfg.get("allowance", {}).get(email, {})
+    return float(own.get(str(n), curve[n - 1]))
+
+
+def day_index(a, day):
+    """Day (1..7) of date `day` in the account's weekly window; None without a known reset."""
+    ws = week_start(a)
+    if ws is None:
+        return None
+    return min(max((day - ws).days + 1, 1), 7)
 
 
 def week_start(a):
@@ -388,15 +410,12 @@ def week_start(a):
 
 
 def allowed_so_far(cfg, email, a, today):
-    """Sum of the allowances from the account's week start up to and including `today` (max 7 days).
+    """Sum of the allowances of days 1..N of the account's week, N = today's day index.
 
-    Without a known week start, today's allowance alone.
+    Without a known week start, the allowance of day 1 alone.
     """
-    ws = week_start(a)
-    if ws is None or today < ws:
-        return cap_for(cfg, email, today)
-    n = min((today - ws).days + 1, 7)
-    return round(sum(cap_for(cfg, email, ws + timedelta(days=i)) for i in range(n)), 2)
+    n = day_index(a, today) or 1
+    return round(sum(allowance_for(cfg, email, i) for i in range(1, n + 1)), 2)
 
 
 def account_info(cfg, accs, samples, today=None, at=None):
@@ -405,7 +424,8 @@ def account_info(cfg, accs, samples, today=None, at=None):
     today = today or at.date()
     out = []
     for n, a in sorted(accs.items(), key=lambda x: int(x[1].get("number", 0))):
-        sp, why, cap, ws = spend_today(n, samples), None, cap_for(cfg, n, today), week_start(a)
+        di = day_index(a, today)
+        sp, why, cap = spend_today(n, samples), None, allowance_for(cfg, n, di or 1)
         allowed = allowed_so_far(cfg, n, a, today)
         if a.get("disabled"):
             why = "disabled in cswap"
@@ -420,7 +440,7 @@ def account_info(cfg, accs, samples, today=None, at=None):
         elif a.get("d7_reset") and 0 <= _ts(a["d7_reset"]) - at.timestamp() < RESET_MARGIN_S:
             why = "weekly reset soon"
         out.append({**a, "email": n, "spend_today": sp, "cap": cap, "allowed": allowed,
-                    "weekday": DAYS[today.weekday()], "day_index": (today - ws).days + 1 if ws else None,
+                    "weekday": DAYS[today.weekday()], "day_index": di,
                     "eligible": why is None, "reason": why})
     return out
 
@@ -437,9 +457,10 @@ def budget(cfg, accs, today):
         days, cum = [], 0.0
         for i in range(7):
             d = ws + timedelta(days=i)
-            cum += cap_for(cfg, n, d)
+            cap = allowance_for(cfg, n, i + 1)
+            cum += cap
             days.append({"day": i + 1, "date": d.isoformat(), "weekday": DAYS[d.weekday()],
-                         "cap": cap_for(cfg, n, d), "allowed": round(cum, 2), "today": d == today,
+                         "cap": cap, "allowed": round(cum, 2), "today": d == today,
                          "past": d <= today, "spent": spend_today(n, by_day[d.isoformat()])
                          if d <= today and d.isoformat() in by_day else None})
         out.append({"number": a.get("number"), "email": n, "alias": a.get("alias", ""), "days": days,
@@ -671,7 +692,7 @@ def status(host=None):
     _, proj, why = decide(cfg, accs, t)
     timer = Path.home() / ".config/systemd/user/timers.target.wants/perchd.timer"
     return {"host": host or cfg.get("host_name") or "local", "now": t.isoformat(timespec="seconds"), "timer": timer.exists(),
-            "config": {k: v for k, v in cfg.items() if k != "projects"},
+            "config": {k: v for k, v in cfg.items() if k != "projects" and k not in OLD_KEYS},
             "window": {"inside": window(cfg, t)[0], "opens_in_min": window(cfg, t)[1]},
             "accounts": account_info(cfg, accs, samples, t.date(), t), "projects": projects,
             "budget": budget(cfg, accs, t.date()),

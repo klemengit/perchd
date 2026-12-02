@@ -16,16 +16,17 @@ CONFIG = '''\
 # paused = false                                # true: no unattended runs on this machine
 
 # Usage limits of each subscription account, in % of its weekly (7-day) limit.
-# daily_cap_pct = 8.0                           # allowance per account and day; unused days carry
-#                                               # forward within the week (day 5: 5 x 8 = 40% allowed)
+# allowance_curve = [5, 5, 5, 5, 5, 25, 50]     # allowance of autorun per day of each account's own
+#                                               # week (Day 1 starts at its weekly reset); it adds up:
+#                                               # 5, 10, 15, 20, 25, 50, 100% allowed by day 1..7
 # max_5h_pct = 80.0                             # skip or stop while the 5-hour window is above this
 # max_7d_pct = 95.0                             # skip or stop while the 7-day window is above this
 # max_minutes = 0                               # time limit of one run; 0 = none (the watchdog stops it)
 
-# Per-account, per-weekday allowances (account = email as cswap shows it).
-# [caps."alice@example.com"]                    # example
-# Mon = 10.0
-# Sat = 4.0
+# Per-account allowances for single days of its week, 1..7 (account = email as cswap shows it).
+# [allowance."alice@example.com"]               # example
+# "6" = 30
+# "7" = 20
 
 # Commands perchd calls.
 # claude_cmd = "claude"

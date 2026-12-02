@@ -36,25 +36,34 @@ def cmd_set(args):
     cfg = core.load_config()
     a = args.args
     if a[0] == "cap" and len(a) == 4:  # set cap ACCOUNT DAY PCT|default; ACCOUNT = email (or a local number)
-        if a[2] not in core.DAYS:
-            sys.exit(f"day must be one of {' '.join(core.DAYS)}")
-        a = [a[0], account_email(cfg, a[1]), a[2], a[3]]
-        caps = cfg.setdefault("caps", {}).setdefault(a[1], {})
+        if a[2] not in ("1", "2", "3", "4", "5", "6", "7"):
+            sys.exit(f"day must be 1..7, the day of the account's own week counted from its weekly reset"
+                     f" (got {a[2]}; weekday names are no longer used)")
+        email = account_email(cfg, a[1])
+        own = cfg.setdefault("allowance", {}).setdefault(email, {})
         if a[3] == "default":
-            caps.pop(a[2], None)
-            if not caps:
-                cfg["caps"].pop(a[1])
+            own.pop(a[2], None)
+            if not own:
+                cfg["allowance"].pop(email)
+            if not cfg["allowance"]:
+                cfg.pop("allowance")
         else:
-            caps[a[2]] = float(a[3])
+            v = core.parse_value(a[3])
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                sys.exit(f"allowance must be a number, 0 or more, or 'default' (got {a[3]})")
+            own[a[2]] = v
     elif a[0] == "project" and len(a) == 4:
         if a[1] not in cfg["projects"]:
             sys.exit(f"unknown project {a[1]}")
         v = core.parse_value(a[3])
         cfg["projects"][a[1]][a[2]] = account_email(cfg, str(v)) if a[2] == "account" else v
     elif len(a) == 2:
-        cfg[a[0]] = core.parse_value(a[1])
+        v = core.parse_value(a[1])
+        if a[0] == "allowance_curve" and not core.valid_curve(v):
+            sys.exit("allowance_curve must be a list of 7 numbers, 0 or more, e.g. '[5,5,5,5,5,25,50]'")
+        cfg[a[0]] = v
     else:
-        sys.exit("usage: set KEY VALUE | set project NAME KEY VALUE | set cap ACCOUNT DAY PCT")
+        sys.exit("usage: set KEY VALUE | set project NAME KEY VALUE | set cap ACCOUNT DAY(1-7) PCT")
     core.save_config(cfg)
 
 

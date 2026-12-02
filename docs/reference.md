@@ -235,7 +235,8 @@ result is cached by file, size and modification time. A live session shows
 the same view (found through its `claude.session` label); `v` switches to its
 raw terminal screen.
 
-On the budget screen, j / k (↓ / ↑) select a day, - and + (or =) change its cap by 1 %, and
+On the budget screen, j / k (↓ / ↑) select a day (Day 1..7 of that account's week),
+- and + (or =) change that account's allowance on that day by 1 %, and
 Tab moves to the next account. On the accounts screen, `n` sets an alias, `x`
 enables or disables an account, `+` adds an account, and `C` copies all
 accounts to another host.
@@ -382,27 +383,34 @@ To remove an autorun project by hand: `perchd remove NAME` on its machine.
 
 ## Caps
 
-Accounts are named by email in caps, project pins, usage samples and runs,
+Accounts are named by email in allowances, project pins, usage samples and runs,
 because cswap numbers differ per machine (account 3 on the laptop can be 5 on
 a server). The local cswap number is looked up only when `cswap run` starts.
 A project pinned to an account that is not on its machine waits with the
-reason "account X not on this machine". Caps and pins that an older version
+reason "account X not on this machine". Allowances and pins that an older version
 saved by number are rewritten to emails at the next run (with that machine's
 numbering). Commands accept an email or a local cswap number.
 
-- `daily_cap_pct` is the default allowance per account and day, in % of that
-  account's weekly quota. The allowances add up over the account's weekly
-  window, from the day after its last weekly reset up to today: with 8% per day,
-  day 5 allows 40%. A run starts only while the account's 7-day usage (all
-  usage, also your own sessions) is below this sum. Unused days carry forward
-  within the week, never across the weekly reset. Without a known reset time,
-  today's allowance alone counts.
+- `allowance_curve` (default `[5, 5, 5, 5, 5, 25, 50]`) is the allowance per
+  day of each account's own week, in % of its weekly quota. Day 1 is the date
+  of the account's last weekly reset, Day 7 the date before the next one, so
+  each account has its own Day 1. The allowances add up: by day 1..7 the
+  default allows 5, 10, 15, 20, 25, 50 and 100%. A run starts only while the
+  account's 7-day usage (all usage, also your own sessions) is below the sum
+  so far. The default leaves most of the week to you and lets autorun use the
+  leftovers in the last two days before the reset. Without a known reset
+  time, Day 1's allowance alone counts. `max_7d_pct` still applies.
+- `[allowance."EMAIL"]` with keys `"1"` to `"7"` overrides single days for one account.
 - No run starts in the last 15 minutes before an account's weekly reset.
-- `perchd status --json` shows per account `cap` (today's allowance), `allowed`
-  (the sum so far) and `spend_today`; the budget has a cumulative `allowed` per day.
-- To set a cap for one account on one weekday:
-  `perchd set cap you@example.com Sat 12`. To remove it: `perchd set cap you@example.com Sat default`.
-- Every machine reads the same account-wide usage from cswap. Therefore set caps
+- `perchd status --json` shows per account `day_index` (today's day of its
+  week), `cap` (today's allowance), `allowed` (the sum so far) and
+  `spend_today`; the budget has `day`, `cap` and a cumulative `allowed` per day.
+- To set one account's allowance on Day 6 of its week:
+  `perchd set cap you@example.com 6 30`. To remove it: `perchd set cap you@example.com 6 default`.
+- To change the curve for all accounts: `perchd set allowance_curve '[5,5,5,5,5,25,50]'`
+  (7 numbers, 0 or more).
+- The old keys `daily_cap_pct` and `[caps."EMAIL"]` (per weekday) are ignored.
+- Every machine reads the same account-wide usage from cswap. Therefore set allowances
   and window settings on all hosts. The TUI does this for you.
 - To pin a project to one account: `perchd set project myproj account you@example.com`.
   The default is `"auto"`.
@@ -464,16 +472,17 @@ values shown are the defaults unless marked "example".
 # paused = false                                # true: no unattended runs on this machine
 
 # Usage limits of each subscription account, in % of its weekly (7-day) limit.
-# daily_cap_pct = 8.0                           # allowance per account and day; unused days carry
-#                                               # forward within the week (day 5: 5 x 8 = 40% allowed)
+# allowance_curve = [5, 5, 5, 5, 5, 25, 50]     # allowance of autorun per day of each account's own
+#                                               # week (Day 1 starts at its weekly reset); it adds up:
+#                                               # 5, 10, 15, 20, 25, 50, 100% allowed by day 1..7
 # max_5h_pct = 80.0                             # skip or stop while the 5-hour window is above this
 # max_7d_pct = 95.0                             # skip or stop while the 7-day window is above this
 # max_minutes = 0                               # time limit of one run; 0 = none (the watchdog stops it)
 
-# Per-account, per-weekday allowances (account = email as cswap shows it).
-# [caps."alice@example.com"]                    # example
-# Mon = 10.0
-# Sat = 4.0
+# Per-account allowances for single days of its week, 1..7 (account = email as cswap shows it).
+# [allowance."alice@example.com"]               # example
+# "6" = 30
+# "7" = 20
 
 # Commands perchd calls.
 # claude_cmd = "claude"

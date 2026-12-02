@@ -2187,17 +2187,19 @@ class AutorunApp(App):
         self.push_screen(ProjectEditScreen(self.online() or self.hosts, accs, h, p))
 
     # ------------------------------------------------------------ global actions
-    def set_cap(self, email, weekday, value):
-        """Optimistically set one weekday allowance of an account (by email) on all hosts (debounced)."""
+    def set_cap(self, email, day, value):
+        """Optimistically set the allowance of Day `day` (1..7) of an account (by email) on all hosts (debounced)."""
         for h in self.online():
             st = self.data[h]["status"]
-            st["config"].setdefault("caps", {}).setdefault(email, {})[weekday] = value
+            old = core.allowance_for(st["config"], email, day)
+            st["config"].setdefault("allowance", {}).setdefault(email, {})[str(day)] = value
             for a in st["accounts"]:
-                if a["email"] == email and a.get("weekday") == weekday:
-                    a["allowed"] = round(a.get("allowed", a["cap"]) + value - a["cap"], 2)
-                    a["cap"] = value
-            self.debounce(("cap", h, email, weekday), 0.6,
-                          lambda h=h: self.send(h, "set", "cap", email, weekday, str(value)))
+                if a["email"] == email and day <= (a.get("day_index") or 1):
+                    a["allowed"] = round(a.get("allowed", a["cap"]) + value - old, 2)
+                    if day == (a.get("day_index") or 1):
+                        a["cap"] = value
+            self.debounce(("cap", h, email, day), 0.6,
+                          lambda h=h: self.send(h, "set", "cap", email, str(day), f"{value:g}"))
 
     def action_budget(self):
         if self.main_status():

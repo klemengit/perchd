@@ -1,4 +1,4 @@
-"""Budget and cswap-accounts screens (shared caps and accounts across hosts)."""
+"""Budget and cswap-accounts screens (shared allowances and accounts across hosts)."""
 
 import subprocess
 import sys
@@ -19,7 +19,7 @@ from perchd.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TR
 
 
 class BudgetPanel(Widget, can_focus=True):
-    """Seven daily allowances of one account, ordered from its weekly reset; unused ones carry forward."""
+    """Seven daily allowances of one account, Day 1..7 from its weekly reset; unused ones carry forward."""
 
     BINDINGS = [Binding("up,k", "move(-1)", "up", show=False), Binding("down,j", "move(1)", "down", show=False),
                 Binding("minus", "adjust(-1)", "-1%", key_display="-"),
@@ -38,11 +38,9 @@ class BudgetPanel(Widget, can_focus=True):
         self.refresh()
 
     def action_adjust(self, d):
-        day = self.b["days"][self.row]  # a weekday's allowance, for this and the next weeks
+        day = self.b["days"][self.row]  # Day N of this account's week, for this and the next weeks
         new = max(0.0, day["cap"] + d)
-        for x in self.b["days"]:  # caps are per weekday, so the same weekday follows
-            if x["weekday"] == day["weekday"]:
-                x["cap"] = new
+        day["cap"] = new
         cum = 0.0
         for x in self.b["days"]:
             cum += x["cap"]
@@ -50,7 +48,7 @@ class BudgetPanel(Widget, can_focus=True):
             if x["today"]:
                 self.b["allowed"] = x["allowed"]
         self.b["cap_sum"] = sum(x["cap"] for x in self.b["days"])
-        self.app.set_cap(self.b["email"], day["weekday"], new)
+        self.app.set_cap(self.b["email"], day["day"], new)
         self.refresh()
 
     def render(self):
@@ -74,10 +72,9 @@ class BudgetPanel(Widget, can_focus=True):
             if sel:
                 line.stylize(f"on {SELECTION}")
             t.append_text(line.append("\n"))
-        over = b["cap_sum"] > 100
-        t.append("\nallowances sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", RED if over else GREEN)
-        if over:
-            t.append("  OVER: the week runs out first", f"bold {RED}")
+        t.append("\nallowances sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", FG)
+        if b["cap_sum"] > 100:
+            t.append("  (max 7-day % still applies)", DIM)
         t.append("\nused ", DIM).append(f"{b['week_used']}%", FG)
         if b.get("allowed") is not None:
             t.append(" of ", DIM).append(f"{b['allowed']:g}%", FG).append(" allowed so far", DIM)
@@ -88,13 +85,13 @@ class BudgetPanel(Widget, can_focus=True):
 
 
 class BudgetScreen(Screen):
-    """Allowances per account and weekday; changes go to all hosts."""
+    """Allowances per account and day of its week; changes go to all hosts."""
 
     BINDINGS = [Binding("h,left", "app.pop_screen", "back")]
     KEYS = [("h ⌫", "back"), ("j k", "day"), ("- +", "allowance -1/+1 %"), ("tab", "next account")]
 
     def compose(self) -> ComposeResult:
-        yield Static(crumb("projects", "budget", right="daily allowance in % of the weekly quota, unused carries forward; all hosts"),
+        yield Static(crumb("projects", "budget", right="allowance per day of each account's week, % of its weekly quota, unused carries forward; all hosts"),
                      classes="top")
         with Horizontal(id="budgets"):
             seen = set()  # each account once, by email, from the first host that has it
@@ -236,7 +233,6 @@ class SettingsScreen(Screen):
     """Global settings, one row each; Enter edits a value and saves it on every online machine."""
 
     FIELDS = [("start_time", "window start", "autorun starts (HH:MM)"), ("end_time", "window end", "autorun stops (HH:MM)"),
-              ("daily_cap_pct", "daily allowance %", "% of the weekly quota per day, adds up over the week"),
               ("max_5h_pct", "max 5-hour %", "no new run above this 5-hour usage"),
               ("max_7d_pct", "max 7-day %", "no new run above this weekly usage"),
               ("max_minutes", "max minutes per run", "0 = no limit")]
@@ -272,6 +268,9 @@ class SettingsScreen(Screen):
         t.clear()
         for key, label, hint in self.FIELDS:
             t.add_row(Text(label, FG), Text(str(cfg.get(key, core.DEFAULTS[key])), CYAN), Text(hint, DIM))
+        curve = cfg.get("allowance_curve", core.DEFAULTS["allowance_curve"])
+        t.add_row(Text("allowance curve", FG), Text(" ".join(f"{x:g}" for x in curve), CYAN),
+                  Text("% per day of each account's week; edit on the budget screen (b)", DIM))
         t.commit()
         t.move_cursor(row=keep)
 
@@ -280,7 +279,10 @@ class SettingsScreen(Screen):
         t.action_cursor_down() if d > 0 else t.action_cursor_up()
 
     def action_edit(self):
-        key, label, _ = self.FIELDS[self.query_one(DataTable).cursor_row]
+        row = self.query_one(DataTable).cursor_row
+        if row >= len(self.FIELDS):
+            return self.app.notify("the allowance curve is edited on the budget screen (b)")
+        key, label, _ = self.FIELDS[row]
         old = self.cfg().get(key, core.DEFAULTS[key])
 
         def done(text):
