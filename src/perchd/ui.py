@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 
 from rich.text import Text
+from textual.coordinate import Coordinate
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
@@ -55,6 +56,46 @@ class Table(DataTable):
         kw.setdefault("zebra_stripes", False)
         kw.setdefault("cursor_foreground_priority", "renderable")
         super().__init__(**kw)
+        self._shown = []     # [(cells, kw)] as on screen
+        self._staged = None  # rows collected between clear() and commit()
+
+    # A refresh rebuilds the rows with clear() + add_row() + commit(). commit() compares them
+    # with what is shown: no change costs nothing, changed cells are updated in place, and only
+    # a different row list redraws the table (~100 ms with every cell rendered again).
+    def clear(self, columns=False):
+        if columns:
+            super().clear(columns=True)
+            self._shown = []
+        self._staged = []
+        return self
+
+    def add_row(self, *cells, **kw):
+        if self._staged is not None:
+            self._staged.append((cells, kw))
+            return None
+        return super().add_row(*cells, **kw)
+
+    def commit(self):
+        new, self._staged = self._staged, None
+        if new is None:
+            return
+        old = self._shown
+        same = len(old) == len(new) and all(len(o[0]) == len(n[0]) and o[1] == n[1] for o, n in zip(old, new))
+        if same:
+            for r, (o, n) in enumerate(zip(old, new)):
+                for c, (a, b) in enumerate(zip(o[0], n[0])):
+                    if _sig(a) != _sig(b):
+                        self.update_cell_at(Coordinate(r, c), b)
+        else:
+            super().clear()
+            for cells, kw in new:
+                super().add_row(*cells, **kw)
+        self._shown = new
+
+
+def _sig(x):
+    """What a cell shows: text, base style and spans (rich's Text == ignores the base style)."""
+    return (x.plain, str(x.style), tuple(x.spans)) if isinstance(x, Text) else x
 
 
 def ago(iso):
@@ -106,13 +147,20 @@ class KeyBar(Static):
     DEFAULT_CSS = "KeyBar { dock: bottom; height: auto; background: $tn-bg-dark; padding: 0 1; }"
 
     _shown = None
+    _lines = 0
 
     def sync(self):
         """Redraw only when the hints changed (cheap on every cursor move)."""
         t = self.render()
         if t.plain != self._shown:
-            self._shown = t.plain
-            self.refresh(layout=True)
+            # Re-layout (~80 ms: the whole screen) only when the bar grows. It never shrinks
+            # back, so moving between rows with more and fewer keys keeps the table still.
+            lines = t.plain.count("\n") + 1
+            grow = lines > self._lines
+            self._shown, self._lines = t.plain, max(lines, self._lines)
+            if grow:
+                self.styles.min_height = self._lines
+            self.refresh(layout=grow)
 
     def render(self):
         ask = getattr(self.app, "asking", None)

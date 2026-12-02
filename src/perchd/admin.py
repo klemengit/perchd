@@ -151,6 +151,7 @@ class AccountsScreen(Screen):
                           bar(a["h5"], 100, 5).append(f" {a['h5'] if a['h5'] is not None else '-':>4}%"),
                           bar(a["d7"], 100, 5).append(f" {a['d7'] if a['d7'] is not None else '-':>4}%"))
                 self.rows.append((h, a))
+        t.commit()
         if self.rows:
             t.move_cursor(row=min(keep, len(self.rows) - 1))
 

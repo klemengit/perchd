@@ -531,6 +531,7 @@ class HomeScreen(InboxRows, Screen):
             n_live += live
         line = Text("projects  ", f"bold {MAGENTA}").append(f"{n_proj} folder{'s' if n_proj != 1 else ''}", FG)
         self.query_one("#proj-sum", Static).update(line.append(f", {n_live} live", FG if n_live else DIM))
+        t.commit()
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
         else:  # the first row that is not a heading
@@ -702,6 +703,7 @@ class InboxScreen(InboxRows, Screen):
         if older:
             t.add_row(Text(f"+{older} more", DIM), Text("H shows them", DIM), *[""] * (len(cols) - 2))
             self.rows.append("hdr:older")
+        t.commit()
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
         elif self.rows:
@@ -912,6 +914,7 @@ class ProjectScreen(Screen):
             t.add_row(Text("  ...", DIM), "", Text("loading past sessions", DIM), "", "")
         elif not self.rows:
             t.add_row("", "", Text("no sessions yet: n starts one", DIM), "", "")
+        t.commit()
         keys = [r["key"] for r in self.rows]
         if keep in keys:
             t.move_cursor(row=keys.index(keep))
