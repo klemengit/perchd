@@ -7,9 +7,9 @@ from rich.text import Text
 from textual.coordinate import Coordinate
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Input, Label, Select, Static
+from textual.widgets import DataTable, Input, Label, OptionList, Static
 
 from perchd import core
 from perchd.theme import P
@@ -223,77 +223,40 @@ class InputScreen(ModalScreen):
 
 
 class PickHostScreen(ModalScreen):
-    """Choose a target host."""
+    """Choose a target host from a short list: j k move, Enter picks, Esc cancels."""
 
-    BINDINGS = [Binding("escape", "dismiss(None)", "cancel")]
+    BINDINGS = [Binding("escape,h,left", "dismiss(None)", show=False), Binding("j", "down", show=False),
+                Binding("k", "up", show=False), Binding("enter,l,right", "pick", show=False)]
 
-    def __init__(self, hosts):
+    def __init__(self, hosts, title="Copy accounts to", current=None):
         super().__init__()
-        self.hosts = hosts
+        self.hosts, self.title_, self.current = hosts, title, current
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog") as v:
-            v.border_title = "Copy accounts to host"
-            yield Select([(h, h) for h in self.hosts], value=self.hosts[0], allow_blank=False, id="t")
-            with Horizontal(classes="buttons"):
-                yield Button("Cancel", id="no")
-                yield Button("Next", variant="primary", id="yes")
+        with Vertical(classes="dialog", id="hostpick") as v:
+            v.border_title = self.title_
+            yield OptionList(*[Text(h, FG) for h in self.hosts], id="hostlist")
+            yield Static(Text("j k move · ⏎ pick · esc cancel", DIM))
 
-    def on_button_pressed(self, ev: Button.Pressed):
-        self.dismiss(self.query_one(Select).value if ev.button.id == "yes" else None)
+    def on_mount(self):
+        ol = self.query_one(OptionList)
+        ol.focus()
+        if self.current in self.hosts:
+            ol.highlighted = self.hosts.index(self.current)
 
+    def action_down(self):
+        self.query_one(OptionList).action_cursor_down()
 
-class ProjectForm(ModalScreen):
-    """Add or edit a project; `perchd add` runs on the chosen host and validates the path there."""
+    def action_up(self):
+        self.query_one(OptionList).action_cursor_up()
 
-    BINDINGS = [Binding("escape", "dismiss(False)", "cancel")]
+    def action_pick(self):
+        i = self.query_one(OptionList).highlighted
+        if i is not None:
+            self.dismiss(self.hosts[i])
 
-    def __init__(self, hosts, accounts, host=None, proj=None):
-        super().__init__()
-        self.hosts, self.accounts, self.host, self.proj = hosts, accounts, host, proj
-
-    def compose(self) -> ComposeResult:
-        p = self.proj or {}
-        accs = [("auto", "auto")] + list(self.accounts)  # (label, email)
-        acc = str(p.get("account", "auto"))
-        with Grid(classes="form") as g:
-            g.border_title = f"Edit {p['name']}" if p else "Add project"
-            g.border_subtitle = "tab next field · esc cancel"
-            yield Label("Machine")
-            yield Select([(h, h) for h in self.hosts], value=self.host or self.hosts[0], allow_blank=False, id="host")
-            for key, label, val in (("name", "Name", p.get("name", "")), ("path", "Path on machine", p.get("path", "")),
-                                    ("roadmap", "Roadmap file", p.get("roadmap", "ROADMAP.md")),
-                                    ("priority", "Priority 0-100", str(p.get("priority", 50)))):
-                yield Label(label)
-                yield Input(val, id=key)
-            yield Label("Account")
-            yield Select(accs, value=acc if acc in [v for _, v in accs] else "auto", allow_blank=False, id="account")
-            yield Label("Autorun")
-            yield Select([("on: scheduled runs", "on"), ("off: manual only", "off")],
-                         value="on" if p.get("enabled", not p) else "off", allow_blank=False, id="autorun")
-            yield Static(id="error", classes="error")
-            with Horizontal(classes="buttons span"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Save", variant="primary", id="save")
-
-    async def on_button_pressed(self, ev: Button.Pressed):
-        if ev.button.id == "cancel":
-            self.dismiss(False)
-            return
-        v = {k: self.query_one(f"#{k}", Input).value.strip() for k in ("name", "path", "roadmap", "priority")}
-        host = self.query_one("#host", Select).value
-        err = self.query_one("#error", Static)
-        if not v["name"] or not v["path"] or not v["priority"].isdigit():
-            return err.update("name, path and a numeric priority are required")
-        err.update(Text("checking on the machine...", DIM))
-        ok, out = await self.app.call(host, "add", v["name"], v["path"], "--roadmap", v["roadmap"] or "ROADMAP.md",
-                                      "--priority", v["priority"], "--account", str(self.query_one("#account", Select).value),
-                                      "--autorun", self.query_one("#autorun", Select).value)
-        if not ok:
-            return err.update(out.strip().splitlines()[-1] if out.strip() else "failed")
-        if self.proj and (host, v["name"]) != (self.host, self.proj["name"]):
-            await self.app.call(self.host, "remove", self.proj["name"])  # renamed or moved
-        self.dismiss(True)
+    def on_option_list_option_selected(self, ev):
+        self.dismiss(self.hosts[ev.option_index])
 
 
 # ---------------------------------------------------------------- conversation and inline prompt

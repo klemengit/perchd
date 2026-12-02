@@ -1215,22 +1215,16 @@ class AutorunApp(App):
         border-title-color: $tn-blue; }
     #strip { height: 1; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
     #hint { height: 1; }
-    LogScreen, ProjectForm, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
+    LogScreen, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }
     #choices { height: 1fr; background: $tn-bg; border: none; }
     #logbox { width: 90%; height: 85%; border: round $tn-border; background: $tn-bg; padding: 0 1;
         border-title-color: $tn-blue; }
-    .form { grid-size: 2; grid-columns: 18 40; grid-rows: 3; width: 64; height: auto;
-        border: round $tn-border; background: $tn-bg; padding: 0 2; border-title-color: $tn-blue;
-        border-subtitle-color: $tn-comment; }
-    .form Label { padding: 1 0; color: $tn-fg-dark; }
-    .error { color: $tn-red; column-span: 2; height: 1; padding: 0; }
+    #hostpick { width: 40; }
+    #hostlist { height: auto; max-height: 12; background: $tn-bg; border: none; }
     .dialog { width: 64; height: auto; border: round $tn-border; background: $tn-bg; padding: 1 2;
         border-title-color: $tn-blue; }
     .dialog .msg { margin-bottom: 1; }
-    .buttons { height: auto; align: right middle; }
-    .buttons Button { margin-left: 2; }
-    .span { column-span: 2; }
     Input { background: $tn-bg-highlight; border: tall $tn-bg-highlight; color: $tn-fg; }
     Input:focus { border: tall $tn-blue; }
     InlinePrompt Input, InlinePrompt Input:focus { border: none; height: 1; padding: 0 1; background: $tn-bg-highlight; }
@@ -2188,14 +2182,9 @@ class AutorunApp(App):
         h, p = self.current()
         if not p:
             return self.unmarked()
-        from perchd.ui import ProjectForm
-        accs = [(self.acc_label(a["email"]), a["email"]) for a in self.accounts()]
-
-        def done(ok):
-            if ok:
-                self.notify("project saved")
-                self.action_refresh()
-        self.push_screen(ProjectForm(self.online() or self.hosts, accs, h, p), done)
+        from perchd.admin import ProjectEditScreen
+        accs = [a["email"] for a in self.accounts()]
+        self.push_screen(ProjectEditScreen(self.online() or self.hosts, accs, h, p))
 
     # ------------------------------------------------------------ global actions
     def set_cap(self, email, weekday, value):

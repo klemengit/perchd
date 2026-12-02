@@ -295,6 +295,131 @@ class SettingsScreen(Screen):
         self.app.prompt(f"{label}: ", str(old), done)
 
 
+class ProjectEditScreen(Screen):
+    """Edit one autorun project, one row each; every change is saved at once with `perchd add` on its machine."""
+
+    TEXT = ("name", "path", "roadmap", "priority")
+    ROWS = [("machine", "machine", "Enter: pick a machine (moves the project)"),
+            ("name", "name", "renaming removes the old entry"),
+            ("path", "path on machine", "checked on the machine"),
+            ("roadmap", "roadmap file", "optional; the agent finds the plan anyway"),
+            ("priority", "priority", "0-100, higher runs first"),
+            ("account", "account", "Enter: pick an account; auto = any"),
+            ("enabled", "autorun", "Enter: on (scheduled) or off (manual only)")]
+    BINDINGS = [Binding("enter", "edit", priority=True), Binding("e,l,right,space", "edit", show=False),
+                Binding("escape,h,left,backspace", "app.pop_screen", show=False), Binding("j", "cursor(1)", show=False),
+                Binding("k", "cursor(-1)", show=False)]
+    KEYS = [("esc h", "back"), ("j k", "move"), ("⏎ e", "edit or next option")]
+
+    def __init__(self, hosts, accounts, host, proj):
+        super().__init__()
+        self.hosts, self.accounts, self.host = list(hosts), list(accounts), host
+        self.p = {"name": proj["name"], "path": proj.get("path", ""), "roadmap": proj.get("roadmap") or "ROADMAP.md",
+                  "priority": int(proj.get("priority", 50)), "account": str(proj.get("account") or "auto"),
+                  "enabled": bool(proj.get("enabled", True))}
+        self.busy = False
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.crumb(), classes="top", id="projtop")
+        t = Table(id="projtable")
+        t.border_title = f"edit {self.p['name']}"
+        yield t
+        yield KeyBar()
+
+    def crumb(self, note=""):
+        return crumb("projects", f"edit {self.p['name']}", right=note or self.host)
+
+    def on_mount(self):
+        t = self.query_one(DataTable)
+        for c, w in (("field", 22), ("value", 40), ("", 50)):
+            t.add_column(c, width=w)
+        self.refresh_view()
+        t.focus()
+
+    def check_action(self, action, parameters):
+        """Enter in the prompt submits it; it does not start another edit."""
+        return not (action == "edit" and isinstance(getattr(self.app.focused, "parent", None), InlinePrompt))
+
+    def shown(self, key):
+        v = self.host if key == "machine" else self.p[key]
+        if key == "account":
+            return self.app.acc_label(v)
+        return ("on" if v else "off") if key == "enabled" else str(v)
+
+    def refresh_view(self):
+        t = self.query_one(DataTable)
+        keep = t.cursor_row
+        t.clear()
+        for key, label, hint in self.ROWS:
+            t.add_row(Text(label, FG), Text(self.shown(key), CYAN), Text(hint, DIM))
+        t.commit()
+        t.move_cursor(row=keep)
+        self.query_one("#projtop", Static).update(self.crumb())
+
+    def action_cursor(self, d):
+        t = self.query_one(DataTable)
+        t.action_cursor_down() if d > 0 else t.action_cursor_up()
+
+    def action_edit(self):
+        if self.busy:
+            return
+        key, label, _ = self.ROWS[self.query_one(DataTable).cursor_row]
+        if key in self.TEXT:
+            def done(text):
+                text = text.strip()
+                if key == "priority":
+                    if not (text.isdigit() and 0 <= int(text) <= 100):
+                        return self.app.notify("priority: use a whole number, 0 to 100", severity="error")
+                    text = int(text)
+                elif key != "roadmap" and not text:
+                    return self.app.notify(f"{label}: cannot be empty", severity="error")
+                elif key == "roadmap" and not text:
+                    text = "ROADMAP.md"
+                if text != self.p[key]:
+                    self.change(key, text)
+            return self.app.prompt(f"{label}: ", str(self.p[key]), done)
+        if key == "machine":
+            opts, cur = self.hosts, self.host
+        elif key == "account":
+            opts, cur = ["auto"] + [a for a in self.accounts if a != "auto"], self.p["account"]
+        else:
+            opts, cur = [True, False], self.p["enabled"]
+        if len(opts) < 2:
+            return self.app.notify(f"{label}: no other option", severity="warning")
+        if key == "enabled" or len(opts) == 2:  # two options: Enter switches
+            return self.change(key, opts[(opts.index(cur) + 1) % len(opts) if cur in opts else 0])
+
+        def picked(v):  # more options: pick from a list, so a move happens once
+            if v is not None and v != cur:
+                self.change(key, v)
+        self.app.push_screen(PickHostScreen(opts, label, cur), picked)
+
+    def change(self, key, value):
+        host = value if key == "machine" else self.host
+        new = self.p if key == "machine" else dict(self.p, **{key: value})
+        self.busy = True
+        self.query_one("#projtop", Static).update(self.crumb("checking on the machine..."))
+        self.run_worker(self.save(host, new))
+
+    async def save(self, host, new):
+        """Run `add` on `host` (it validates the path there), then drop the old entry if the name or host changed."""
+        try:
+            ok, out = await self.app.call(host, "add", new["name"], new["path"], "--roadmap", new["roadmap"],
+                                          "--priority", str(new["priority"]), "--account", new["account"],
+                                          "--autorun", "on" if new["enabled"] else "off")
+            if not ok:
+                return self.app.notify(out.strip().splitlines()[-1] if out.strip() else "failed", severity="error")
+            if (host, new["name"]) != (self.host, self.p["name"]):
+                await self.app.call(self.host, "remove", self.p["name"])  # renamed or moved
+            self.host, self.p = host, dict(new)
+            self.query_one(DataTable).border_title = f"edit {self.p['name']}"
+            self.app.notify("saved")
+            self.app.action_refresh()
+        finally:
+            self.busy = False
+            self.refresh_view()
+
+
 def parse_setting(key, text):
     """Value of a setting typed as text: 'HH:MM' for times, a number >= 0 otherwise; None if invalid."""
     text = text.strip()
