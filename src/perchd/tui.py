@@ -1839,8 +1839,11 @@ class AutorunApp(App):
         cdir = core.dirs()[0]
         cdir.mkdir(parents=True, exist_ok=True)
         files = [cdir / "config.toml", cdir / "hosts.toml"]
-        if not files[1].exists():
-            files[1].write_text(examples.HOSTS)
+        for f, ex in zip(files, (examples.CONFIG, examples.HOSTS)):
+            text = f.read_text() if f.exists() else ""
+            new = examples.with_reference(text, ex)
+            if new != text:
+                f.write_text(new)
         argv = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nvim")
         if os.path.basename(argv[0]) in ("nvim", "vim"):
             argv.append("-O")  # side by side

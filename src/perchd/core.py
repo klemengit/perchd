@@ -143,7 +143,8 @@ def save_config(cfg):
                        for n, p in cfg["projects"].items()}
     p = dirs()[0] / "config.toml"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(tomli_w.dumps(out))
+    from perchd import examples
+    p.write_text(examples.reference(examples.CONFIG) + tomli_w.dumps(out))  # comments are lost, so rewrite the list
 
 
 def parse_value(s):

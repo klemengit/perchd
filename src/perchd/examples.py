@@ -70,3 +70,16 @@ HOSTS = '''\
 # {path}: source folder, {source}: its machine, {host}: target machine, {target}: target folder.
 # sync_cmd = "rsync -a {path}/ {host}:{target}/"
 '''
+
+REF_START = "# ---- every setting, with its default: uncomment a line to change it ----"
+REF_END = "# ---- end of the list; your settings follow ----"
+
+
+def reference(example):
+    """The commented list of settings that perchd keeps at the top of config.toml and hosts.toml."""
+    return f"{REF_START}\n{example.rstrip()}\n{REF_END}\n\n"
+
+
+def with_reference(text, example):
+    """`text` with the reference list at its top (added once; perchd never rewrites hosts.toml)."""
+    return text if REF_START in text else reference(example) + text
