@@ -33,6 +33,16 @@ LIVE_STATES = {"working": "working", "blocked": "waiting", "error": "waiting",
 SHELLS = ("bash", "zsh", "sh", "fish", "nu", "dash")  # hc reports a plain shell as agent "bash" etc.
 
 
+def waits_on_review(t):
+    """True when an agent's turn is over and only its `just-doc --wait` runs: it waits for you.
+
+    Claude Code reports "working" with "N shell(s) still running" while a background job
+    runs after its turn; just-doc labels the terminal `just-doc=waiting` during --wait.
+    """
+    msg = ((t.get("status") or {}).get("msg") or "")
+    return (t.get("labels") or {}).get("just-doc") == "waiting" and "still running" in msg
+
+
 def _log(argv, rc, text):
     """Append a write call (run, attach) and its answer to state/hc.log, for debugging jumps."""
     from perchd import core
@@ -152,9 +162,12 @@ def agent_of(t):
     if not st.get("app") or t.get("state", "live") != "live":
         return None
     labels = t.get("labels") or {}
+    state = LIVE_STATES.get(st.get("state"), "idle")
+    if state == "working" and waits_on_review(t):
+        state = "waiting"
     return {"target": t["address"], "machine": hcdoc.machine_of(t["address"]), "agent": st["app"],
             "cwd": term_cwd(t), "status": st.get("state", "unknown"),
-            "state": LIVE_STATES.get(st.get("state"), "idle"), "session_id": labels.get("claude.session"),
+            "state": state, "session_id": labels.get("claude.session"),
             "title": t.get("title") or labels.get("where") or "", "turn": t.get("turn"),
             "space": labels.get("herdr.space")}
 
