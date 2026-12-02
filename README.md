@@ -142,6 +142,10 @@ width = "90%"
 height = "90%"
 ```
 
+In the herdr app, `perchd --popup --client herdr-app` does the same with the app
+as the client. `contrib/herdr-app-mod/` has a mod that opens it as a popup on
+Alt+P (install steps in its README).
+
 ## Autorun and budgets
 
 Press `m` on a folder to mark it for autorun. A systemd user timer runs

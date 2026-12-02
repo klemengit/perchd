@@ -222,10 +222,15 @@ def migrate_units():
             f"installed perchd.service and perchd.timer ({'enabled' if was == 'enabled' else 'not enabled'})"]
 
 
+CLIENT_CHOICES = ("auto", "hc-tui", "herdr-app", "attach")
+
+
 def main():
     """Parse arguments and dispatch."""
     ap = argparse.ArgumentParser(prog="perchd", description="Without a command: open the hub (same as `perchd tui`).")
     ap.add_argument("--popup", action="store_true", help="with no command: open the hub as an hc-tui popup")
+    ap.add_argument("--client", choices=CLIENT_CHOICES,
+                    help="with no command: which client Enter acts on (overrides hosts.toml `client`)")
     sub = ap.add_subparsers(dest="cmd")
     t = sub.add_parser("tick")
     t.add_argument("--dry-run", action="store_true")
@@ -285,8 +290,11 @@ def main():
         "--example", action="store_true", required=True)
     sub.add_parser("migrate", help="move an old autorun config, state and systemd units to perchd (once)"
                    ).add_argument("--as", dest="as_", metavar="HOST", help="host name for the report")
-    sub.add_parser("tui").add_argument("--popup", action="store_true",
-                                       help="for an hc-tui popup key: Esc/q close, Enter closes after acting")
+    tui = sub.add_parser("tui")
+    tui.add_argument("--popup", action="store_true",
+                     help="for a popup key: q closes, Enter closes after acting")
+    tui.add_argument("--client", choices=CLIENT_CHOICES,
+                     help="which client Enter acts on (overrides hosts.toml `client`; popup alone means hc-tui)")
     args = ap.parse_args()
     if args.cmd is None:
         args.cmd = "tui"
@@ -402,4 +410,4 @@ def main():
     elif args.cmd == "tui":
         from perchd.tui import run
 
-        run(popup=args.popup)
+        run(popup=args.popup, client=args.client)

@@ -1186,14 +1186,15 @@ class AutorunApp(App):
     BudgetPanel:focus { border: round $tn-blue; }
     """
 
-    def __init__(self, popup=False):
+    def __init__(self, popup=False, client=None):
         super().__init__()
         self.register_theme(THEME)
         self.theme = THEME.name
         self.popup = popup
         cfg = load_hosts()
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
-        self.backend = hc.HcBackend(cfg["hc_cmd"], cfg["herdr_app_cmd"], cfg["client"])
+        self.client_override = client  # --client: beats hosts.toml `client`
+        self.backend = hc.HcBackend(cfg["hc_cmd"], cfg["herdr_app_cmd"], client or cfg["client"])
         self.view_settings(cfg)
         self.data = {h: {"status": None, "ok": None, "error": None} for h in self.hosts}
         self.summ: dict = {}      # host -> {project: {tokens_today, last_activity, sessions}}
@@ -2130,7 +2131,7 @@ class AutorunApp(App):
             return self.notify(f"config has an error: {e}", severity="error", timeout=10)
         self.view_settings(cfg)
         if cfg["hosts"] != self.hosts or cfg["remote_cmd"] != self.remote_cmd or shlex.split(cfg["hc_cmd"]) != self.backend.cmd \
-                or shlex.split(cfg["herdr_app_cmd"]) != self.backend.app_cmd or cfg["client"] != self.backend.client_setting:
+                or shlex.split(cfg["herdr_app_cmd"]) != self.backend.app_cmd or (not self.client_override and cfg["client"] != self.backend.client_setting):
             self.notify("hosts, remote_cmd, hc_cmd, herdr_app_cmd and client take effect when the hub is opened again")
         self.notify("config reloaded (config.toml is this machine's; s changes the settings on all machines)")
         self.action_refresh()
@@ -2155,10 +2156,10 @@ class AutorunApp(App):
 PROCS = hc.PROCS  # perchd/ssh subprocesses share the backend's kill list
 
 
-def run(popup=False):
-    """Start the hub; `popup` for an hc-tui popup key (Esc/q close, Enter closes after acting)."""
+def run(popup=False, client=None):
+    """Start the hub; `popup` for a popup key (q closes, Enter closes after acting); `client` overrides hosts.toml."""
     import os
-    AutorunApp(popup).run()
+    AutorunApp(popup, client).run()
     hc.kill_all()
     sys.stdout.flush()
     os._exit(0)  # the terminal is restored; skip waiting for worker threads and interpreter teardown

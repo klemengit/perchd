@@ -136,6 +136,8 @@ or `auto` when no hc-tui runs and `herdr-app status` answers (checked at most
 every 5 s), Enter uses the app's CLI instead of the layout document; the table
 above applies, with the app's spaces. `client = "hc-tui"` or `"attach"` forces
 one way; `auto` picks hc-tui (also in `--popup`), then the app, then attach.
+`perchd --client {auto,hc-tui,herdr-app,attach}` (also `perchd tui --client`)
+overrides `client` for that run; `perchd --popup --client herdr-app` acts on the app.
 The hub never writes the app's document. It reads it (`herdr-app` document of
 the machine) only to find the space: the space the folder's live terminals
 belong to if the app has it, else the first space whose folder is the
@@ -309,6 +311,11 @@ machine = "local"
 width = "90%"
 height = "90%"
 ```
+
+For the herdr app, run `perchd --popup --client herdr-app` in a terminal shown
+over the window. `contrib/herdr-app-mod/perchd/` is a mod that does this on
+Alt+P (see `contrib/herdr-app-mod/README.md`). q or a successful Enter ends the
+hub and the mod closes the popup.
 
 ## Autorun
 
