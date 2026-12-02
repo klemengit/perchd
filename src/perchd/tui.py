@@ -1394,7 +1394,7 @@ class AutorunApp(App):
             pass
 
     def folder_rows(self):
-        """Remembered folders with live state and `visible`; live waiting first, then working, idle, closed by last activity.
+        """Remembered folders with live state and `visible`; live waiting first, then working, idle, closed; newest session first in each.
 
         Visible: live, or active in the last RECENT_DAYS days and not
         forgotten since. A home folder only with a Claude session there (live,
@@ -1414,11 +1414,12 @@ class AutorunApp(App):
                         "forgotten": None if live or vis else f.get("forgotten")})
 
         def rank(s):
-            ag = s["agents"]
+            # inside each group: the newest session activity first, folders without a session last
+            ag, act = s["agents"], -_ts(s.get("last_activity"))
             if ag is None:
-                return (4, -_ts(s["seen"]), s["name"])
+                return (4, act, -_ts(s["seen"]), s["name"].lower())
             st = {a["state"] for a in ag}
-            return (0 if "waiting" in st else 1 if "working" in st else 2 if ag else 3, 0, s["name"].lower())
+            return (0 if "waiting" in st else 1 if "working" in st else 2 if ag else 3, act, 0, s["name"].lower())
         return sorted(out, key=rank)
 
     def marked(self, sp):

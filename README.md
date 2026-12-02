@@ -84,7 +84,8 @@ To see other machines, list them in `~/.config/perchd/hosts.toml` (see
 
 The home screen (above) lists project folders on all machines: live ones
 first (waiting for you, then working, then idle), then closed folders with a
-session in the last 14 days. A folder is the git root of a terminal's working
+session in the last 14 days. Each group lists the folder with the newest
+session activity first. A folder is the git root of a terminal's working
 directory. At the top: each account's 7-day and 5-hour usage and today's spend
 against its cap, and the autorun window.
 
