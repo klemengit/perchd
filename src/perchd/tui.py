@@ -567,11 +567,14 @@ class HomeScreen(InboxRows, Screen):
 
     @staticmethod
     def live_cell(agents, run):
-        """Live column: the hc agents, then the autorun run in blue."""
-        t = live_text(agents) if agents else Text("" if run else "shell only", DIM)
-        if run:
-            t.append(" · autorun" if agents else "autorun working", BLUE)
-        return t
+        """Live column: the hc agents, with a running autorun as a working session ("● autorun")."""
+        if not run:
+            return live_text(agents) if agents else Text("shell only", DIM)
+        wait = [a for a in agents or [] if a["state"] == "waiting"]
+        rest = [a for a in agents or [] if a["state"] != "waiting"]
+        t = live_text(wait).append("  ") if wait else Text()
+        t.append(f"{LIVE_GLYPH['working']} ", LIVE_COLOR["working"]).append("autorun", FG)
+        return t.append("  ").append_text(live_text(rest)) if rest else t
 
     def space(self):
         t = self.query_one(DataTable)

@@ -32,7 +32,7 @@ started from another folder's terminal belongs to its own folder. Live
 terminals are grouped by folder, whatever hc-tui space they are in. The home
 screen lists:
 
-- folders with live terminals, and folders where an autorun run is working (live column `autorun working` in blue; the
+- folders with live terminals, and folders where an autorun run is working (live column `● autorun`, a working session; the
   project screen lists the run as a top row with its conversation, and Enter on it does not resume it),
 - folders with interactive Claude sessions in the last 14 days (hosts.toml `recent_days`) (from
   `perchd sessions --recent 14` on each host in `hosts.toml`; `claude -p`
