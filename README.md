@@ -113,7 +113,7 @@ The key bar at the bottom shows only the keys that apply to the selected row.
 | l, → | open the folder's session list (in the list: open the selected session) |
 | h, ←, Backspace | back |
 | n | new Claude session in the folder |
-| / | filter by name or path (`@server1` filters by machine) |
+| / | filter by name (fuzzy) or path (`@server1` filters by machine) |
 | 0 / 1-9 | all machines / only the n-th machine in hosts.toml |
 | i | inbox |
 | N / M / K | note on a session / move it / end an idle live session |

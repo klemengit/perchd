@@ -179,6 +179,18 @@ def query_parts(app, text):
     return machines, " ".join(w for w in words if not w.startswith("@")), bool(at)
 
 
+def fuzzy(q, name, *also):
+    """True when every word of `q` is in `name` in order (other letters between) or a substring of `also`."""
+    name, also = name.lower(), [(x or "").lower() for x in also]
+    for w in q.lower().split():
+        if any(w in x for x in also):
+            continue
+        it = iter(name)
+        if not all(c in it for c in w):
+            return False
+    return True
+
+
 class InboxRows:
     """Inbox session rows and their keys, shared by the home screen (search hits) and InboxScreen.
 
@@ -510,7 +522,7 @@ class HomeScreen(InboxRows, Screen):
                 continue
             if machines is not None and host_of(sp["machine"]) not in machines:
                 continue
-            if q and q not in sp["name"].lower() and q not in sp["path"].lower():
+            if q and not fuzzy(q, sp["name"], sp["path"]):
                 continue
             h, p = app.marked(sp)
             s = app.summ.get(h, {}).get(p["name"], {}) if p else {}
@@ -1079,8 +1091,7 @@ class FolderPicker(ModalScreen):
         ol = self.query_one(OptionList)
         ol.clear_options()
         q = q.lower()
-        self.shown = [f for f in self.folders if not q or q in f["name"].lower() or q in f["path"].lower()
-                      or q in (f["machine"] or "local").lower()]
+        self.shown = [f for f in self.folders if fuzzy(q, f["name"], f["path"], f["machine"] or "local")]
         for f in self.shown:
             ol.add_option(Text(f["name"], f"bold {FG}").append(f"  {f['machine'] or 'local'}", CYAN)
                           .append(f"  {short_path(f['path'], 60)}", DIM))
