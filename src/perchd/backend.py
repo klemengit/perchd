@@ -324,6 +324,34 @@ class HcBackend:
             raise BackendError(f"herdr-app {args[0]}: {str(msg).strip()[:200] or f'exit {p.returncode}'}")
         return res if isinstance(res, dict) else {}
 
+    async def app_hide_peek(self, address):
+        """Close the herdr app peek showing terminal `address` (the resident hub hiding itself).
+
+        `herdr-app status` lists the open overlays; the one naming the peek (or this terminal) is closed by
+        its id. Without such an entry the top dialog is closed (`overlay.close` without id): a peek is a
+        dialog and holds the keyboard while the hub is being typed into. Raises BackendError on failure.
+        """
+        argv = [*self.app_cmd, "status"]
+        overlays = []
+        try:
+            p = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
+                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            PROCS.add(p)
+            try:
+                out, _ = await asyncio.wait_for(p.communicate(), 5)
+            finally:
+                PROCS.discard(p)
+            overlays = json.loads(out.decode(errors="replace") or "{}").get("overlays") or []
+            _log(argv, p.returncode, json.dumps(overlays))
+        except (OSError, asyncio.TimeoutError, ValueError, AttributeError) as e:
+            _log(argv, None, str(e))
+
+        def ident(o):
+            return o if isinstance(o, str) else (o.get("id") if isinstance(o, dict) else None)
+        pick = next((ident(o) for o in overlays if ident(o) and ("peek" in str(ident(o))
+                     or (address and address in json.dumps(o)))), None)
+        await self._app("overlay.close", *(["--id", str(pick)] if pick else []))
+
     @staticmethod
     def _qualify(machine, ident):
         """Id as the app CLI spells it: remote ids carry a `machine/` prefix, local ones none."""

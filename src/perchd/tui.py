@@ -12,7 +12,9 @@ a past or new one opens as a new tab of the space holding most of the
 folder's live terminals, else of the space it last opened in, else of a new
 space named after the folder. Without either, the hub attaches in place. `--popup` is for an hc-tui popup key: a successful
 Enter closes the hub. q closes it from any screen (except while typing in a text field), Esc only cancels,
-and h / ← / Backspace go back.
+and h / ← / Backspace go back. `--resident` (herdr app): q and a successful Enter hide the hub instead (they close the
+app's peek) and reset it to the projects screen; it keeps its data and refreshes on the next key or focus-in. When
+perchd's own source files changed since start, the hub exits instead of hiding, so the next start runs the new code.
 
 Data comes from `perchd status/sessions` on each host (ssh or local) and from
 hc on this machine; everything runs in async subprocesses after the first
@@ -29,7 +31,7 @@ import tomllib
 from datetime import datetime, timezone
 
 from rich.text import Text
-from textual import work
+from textual import events, work
 from textual.css.query import NoMatches
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -1186,11 +1188,17 @@ class AutorunApp(App):
     BudgetPanel:focus { border: round $tn-blue; }
     """
 
-    def __init__(self, popup=False, client=None):
+    HIDDEN_REFRESH = 120  # s between background refreshes while the resident hub is hidden
+
+    def __init__(self, popup=False, client=None, resident=False):
         super().__init__()
         self.register_theme(THEME)
         self.theme = THEME.name
-        self.popup = popup
+        self.resident = resident
+        self.popup = popup or resident
+        self.hidden = False   # resident hub: its peek is closed
+        self.last_refresh = 0.0
+        self.src_stamp = source_stamp()
         cfg = load_hosts()
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
         self.client_override = client  # --client: beats hosts.toml `client`
@@ -1430,8 +1438,13 @@ class AutorunApp(App):
         except (OSError, ValueError, AttributeError):
             pass
         self.push_screen(HomeScreen())
-        self.set_interval(20, self.action_refresh)
+        self.set_interval(20, self._tick)
         self.call_after_refresh(self.action_refresh)
+
+    def _tick(self):
+        """The 20 s refresh; every HIDDEN_REFRESH s while the resident hub is hidden."""
+        if not self.hidden or time.time() - self.last_refresh >= self.HIDDEN_REFRESH:
+            self.action_refresh()
 
     # ------------------------------------------------------------ keys in every screen
     def check_action(self, action, parameters):
@@ -1445,6 +1458,56 @@ class AutorunApp(App):
         return True
 
     def action_close(self):
+        """q: hide the resident hub, else quit."""
+        if self.resident:
+            return self.hide()
+        self.exit_now()
+
+    def hide(self):
+        """Resident hub: close the herdr app peek showing it and reset to the projects screen.
+
+        Exits instead when perchd's source changed since start (the next start runs the new code), when the
+        client is not the herdr app (an hc-tui popup cannot be hidden from inside), or when the close fails.
+        """
+        async def go():
+            if source_stamp() != self.src_stamp:
+                return self.exit_now()
+            if await asyncio.to_thread(self.backend.client, True) != "herdr-app":
+                return self.exit_now()
+            try:
+                await self.backend.app_hide_peek(os.environ.get("HC_TERMINAL_ID", ""))
+            except hc.BackendError:
+                return self.exit_now()
+            self.hidden = True
+            await self.reset_view()
+        self.run_worker(go(), group="hide", exclusive=True)
+
+    async def reset_view(self):
+        """Back to a clean projects screen: no dialogs or prompts, no filter, cursor on the first project."""
+        self.asking = None
+        while len(self.screen_stack) > 2:
+            await self.pop_screen()
+        home = self.screen
+        for old in home.query(InlinePrompt):
+            old.remove()
+        if isinstance(home, HomeScreen):
+            f = home.query_one("#filter", Input)
+            f.value, f.display = "", False
+            home.query_text, home.moved, home.show_all, home.only_closed = "", False, False, False
+            home.query_one(DataTable).focus()
+            home.refresh_view()
+        self._keybar()
+
+    async def on_event(self, event):
+        """Resident hub shown again (focus-in, a key, a click, a resize): refresh at once."""
+        if self.hidden and isinstance(event, (events.AppFocus, events.Key, events.MouseDown, events.Resize)):
+            self.hidden = False
+            if time.time() - self.last_refresh > 2:
+                self.action_refresh()
+            self.changed()
+        await super().on_event(event)
+
+    def exit_now(self):
         """Quit at once: kill hc/ssh subprocesses, restore the terminal, exit without waiting for workers.
 
         Textual's own exit joins its key-reader thread (about 0.2 s); here the
@@ -1646,6 +1709,7 @@ class AutorunApp(App):
         self.changed()
 
     def action_refresh(self):
+        self.last_refresh = time.time()
         self.run_worker(self._refresh(), group="fetch", exclusive=True)
 
     async def _refresh(self):
@@ -1790,7 +1854,7 @@ class AutorunApp(App):
             except hc.BackendError as e:
                 return self.notify(str(e), severity="error", timeout=8)
             if self.popup:
-                return self.action_close()
+                return self.action_close()  # resident: hides
             self.notify(msg)
             self.action_refresh()
         self.run_worker(go(), group="jump", exclusive=True)
@@ -2156,10 +2220,24 @@ class AutorunApp(App):
 PROCS = hc.PROCS  # perchd/ssh subprocesses share the backend's kill list
 
 
-def run(popup=False, client=None):
-    """Start the hub; `popup` for a popup key (q closes, Enter closes after acting); `client` overrides hosts.toml."""
+def source_stamp():
+    """Names and mtimes of perchd's own source files: a resident hub compares it to see it is out of date."""
+    from pathlib import Path
+    files = []
+    for p in sorted(Path(__file__).parent.rglob("*.py")):
+        try:
+            files.append((str(p), p.stat().st_mtime_ns))
+        except OSError:
+            pass
+    return files
+
+
+def run(popup=False, client=None, resident=False):
+    """Start the hub; `popup` for a popup key (q closes, Enter closes after acting); `client` overrides hosts.toml.
+
+    `resident`: popup semantics, but q and Enter after acting hide the hub (herdr app peek) instead of exiting."""
     import os
-    AutorunApp(popup, client).run()
+    AutorunApp(popup, client, resident).run()
     hc.kill_all()
     sys.stdout.flush()
     os._exit(0)  # the terminal is restored; skip waiting for worker threads and interpreter teardown

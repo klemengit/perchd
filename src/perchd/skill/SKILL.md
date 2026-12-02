@@ -135,7 +135,8 @@ locally and never pushes. When it needs a decision it writes the reason to
 Other commands: `perchd version`, `perchd config --example` (commented example
 configuration), `perchd migrate` (moves an old autorun setup), `perchd skill
 install [--path DIR]`, `perchd cswap list --json`, `perchd add-account`
-(interactive login), `perchd [--popup]` (the hub, for people).
+(interactive login), `perchd [--popup] [--resident]` (the hub, for people),
+`perchd stop` (ends the resident hub).
 
 ## Set up a new machine
 
@@ -153,6 +154,35 @@ install [--path DIR]`, `perchd cswap list --json`, `perchd add-account`
 5. On the laptop, add HOST to `hosts` in `~/.config/perchd/hosts.toml`.
 6. Check: `ssh HOST ~/.local/bin/perchd status --json` answers, and the hub
    shows the machine without an error line.
+
+## Set up the hub key
+
+Herdr app (Alt+P shows one resident hub, see `contrib/herdr-app-mod/README.md`
+in the perchd source checkout):
+
+1. Copy `contrib/herdr-app-mod/perchd/` to `~/.config/herdr-app/mods/perchd/`
+   (back up an existing copy first).
+2. Back up `~/.config/herdr-app/keys.json`. Check that `alt-p` is not bound in
+   it; if it is, ask the person before replacing it. Add
+   `"alt-p": "mod.open:perchd"` to its `"global"` section and keep every other
+   key.
+3. Check: `herdr-app check ~/.config/herdr-app/mods/perchd` passes,
+   `herdr-app status` shows `"errors": []`, and there is no `*.error` file in
+   `~/.config/herdr-app/`.
+4. Do not run `herdr-app do` (or `mod.open`) to test: it changes the person's
+   window. Ask the person to press Alt+P.
+
+The mod runs `perchd --popup --resident --client herdr-app` once in a terminal
+labelled `perchd.hub=1`. q and Enter after a jump hide it; `perchd stop` ends it.
+
+hc-tui: a one-shot popup key in `~/.config/herdr/config.toml`
+(`[[keys.command]]` with `type = "popup"`, `command = "perchd --popup"`,
+`machine = "local"`; see `docs/reference.md`). Back the file up first and
+change only that key block. Do not use `persistent = true` for perchd.
+
+Enter acts on the client named by `client` in `hosts.toml` (`auto`, `hc-tui`,
+`herdr-app`, `attach`); `--client` overrides it for one run. `--popup` alone
+means hc-tui.
 
 ## Files
 

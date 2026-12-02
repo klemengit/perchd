@@ -130,6 +130,17 @@ def account_email(cfg, key):
     sys.exit(f"account must be 'auto', an email, or a cswap account number on this machine (got {key})")
 
 
+def cmd_stop():
+    """End every resident hub on this machine: the hc terminals labelled perchd.hub=1."""
+    r = subprocess.run(["hc", "ls", "--json", "--label", "perchd.hub=1"], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(r.stderr.strip() or "hc ls failed")
+    hubs = [t["address"] for t in json.loads(r.stdout or "{}").get("terminals", [])]
+    for a in hubs:
+        subprocess.run(["hc", "kill", a], capture_output=True)
+    print(f"stopped {', '.join(hubs)}" if hubs else "no resident hub running")
+
+
 def version():
     from importlib.metadata import version as v
     return v("perchd")
@@ -231,6 +242,8 @@ def main():
     ap.add_argument("--popup", action="store_true", help="with no command: open the hub as an hc-tui popup")
     ap.add_argument("--client", choices=CLIENT_CHOICES,
                     help="with no command: which client Enter acts on (overrides hosts.toml `client`)")
+    ap.add_argument("--resident", action="store_true",
+                    help="with no command: popup that hides instead of exiting (herdr app; see `perchd stop`)")
     sub = ap.add_subparsers(dest="cmd")
     t = sub.add_parser("tick")
     t.add_argument("--dry-run", action="store_true")
@@ -295,6 +308,9 @@ def main():
                      help="for a popup key: q closes, Enter closes after acting")
     tui.add_argument("--client", choices=CLIENT_CHOICES,
                      help="which client Enter acts on (overrides hosts.toml `client`; popup alone means hc-tui)")
+    tui.add_argument("--resident", action="store_true",
+                     help="popup that stays running: q and Enter after acting hide it (herdr app peek)")
+    sub.add_parser("stop", help="end the resident hub (terminals labelled perchd.hub=1)")
     args = ap.parse_args()
     if args.cmd is None:
         args.cmd = "tui"
@@ -410,4 +426,6 @@ def main():
     elif args.cmd == "tui":
         from perchd.tui import run
 
-        run(popup=args.popup, client=args.client)
+        run(popup=args.popup, client=args.client, resident=args.resident)
+    elif args.cmd == "stop":
+        cmd_stop()

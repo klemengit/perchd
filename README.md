@@ -142,9 +142,11 @@ width = "90%"
 height = "90%"
 ```
 
-In the herdr app, `perchd --popup --client herdr-app` does the same with the app
-as the client. `contrib/herdr-app-mod/` has a mod that opens it as a popup on
-Alt+P (install steps in its README).
+In the herdr app, the mod in `contrib/herdr-app-mod/` shows the hub on Alt+P
+(install steps in its README). It runs one resident hub,
+`perchd --popup --resident --client herdr-app`: q and a successful Enter hide it
+instead of ending it, so the next Alt+P shows it at once. An idle hub uses
+about 50 MB. `perchd stop` ends it.
 
 ## Autorun and budgets
 
@@ -267,6 +269,16 @@ the TUI.
   (`hub.json`), usage samples, runs and run logs.
 
 The [reference](docs/reference.md) covers all of this in detail.
+
+## Planned
+
+Other coding agents next to Claude Code, in this order:
+
+- **pi**: sessions, preview, resume, move and unattended runs (`pi -p`).
+- **opencode**: sessions with tokens and cost, preview, resume and unattended runs (`opencode run`).
+- **Codex**: sessions, resume and unattended runs (`codex exec`); the full preview follows once its session format is checked.
+
+Account switching and usage caps stay Claude-only, as the other agents have no quota to read.
 
 ## License
 

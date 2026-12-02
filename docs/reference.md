@@ -312,10 +312,32 @@ width = "90%"
 height = "90%"
 ```
 
-For the herdr app, run `perchd --popup --client herdr-app` in a terminal shown
-over the window. `contrib/herdr-app-mod/perchd/` is a mod that does this on
-Alt+P (see `contrib/herdr-app-mod/README.md`). q or a successful Enter ends the
-hub and the mod closes the popup.
+### Resident hub (herdr app)
+
+`perchd --popup --resident --client herdr-app` keeps one hub running so it opens
+at once. `contrib/herdr-app-mod/perchd/` is a mod that uses it on Alt+P (see
+`contrib/herdr-app-mod/README.md`):
+
+- Alt+P shows the hub terminal (label `perchd.hub=1`) as a peek over the tab; if
+  none runs, it starts one first (about 0.4 s, once).
+- q, and a successful Enter, hide the hub: it closes the peek with
+  `herdr-app do overlay.close` (the overlay id from `herdr-app status`; logged
+  in `state/hc.log`) and goes back to a clean projects screen (no filter, cursor
+  on the first project, other screens closed). Alt+P while the hub shows also
+  hides it.
+- Hidden, the hub keeps its data and refreshes every 2 minutes instead of every
+  20 s. The first key, click or focus-in after it shows again refreshes at once.
+- If perchd's own source files changed since the hub started (an update), q and
+  Enter end the hub instead of hiding it, so the next Alt+P starts the new code.
+  The hub also ends if closing the peek fails.
+- An idle hub uses about 50 MB of memory (RSS, measured with three machines).
+- `perchd stop` ends it (`hc kill` on each terminal labelled `perchd.hub=1`).
+
+`--resident` hides only in the herdr app. With any other client q and Enter end
+the hub as with `--popup`. hc-tui has no resident variant: its persistent floats
+(`persistent = true`) belong to one tab each (one hub per tab), cannot be hidden
+by the program inside, and come back when you return to a tab you left by a
+jump. Keep the one-shot popup above for hc-tui.
 
 ## Autorun
 
