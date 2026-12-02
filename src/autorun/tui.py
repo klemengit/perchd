@@ -37,7 +37,8 @@ from textual.widgets import DataTable, Input, Static
 
 from autorun import backend as hc
 from autorun import core, sessions
-from autorun.ui import (AMBER, BLUE, CYAN, DIM, FG, GREEN, INK, LIVE_COLOR, MAGENTA, RED, STATE_COLOR,
+from autorun.theme import THEME
+from autorun.ui import (AMBER, BLUE, CYAN, DIM, FG, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
                         ConfirmScreen, InputScreen, KeyBar, LogScreen, ago, bar, crumb, live_text, tokens)
 
 
@@ -109,23 +110,27 @@ class Overview(Static):
                 t.append(f" d{a['day_index']} {a.get('weekday', '')}", DIM)
             t.append("  ")
             if a["eligible"]:
-                t.append(" eligible ", f"{INK} on {GREEN}")
+                near = a["cap"] and a["spend_today"] >= 0.8 * a["cap"]
+                t.append("near cap" if near else "ok", AMBER if near else TEAL)
+            elif "cap" in (a["reason"] or ""):
+                t.append("at cap", RED)
             else:
-                t.append(f" {a['reason']} ", f"{INK} on {RED if 'cap' in (a['reason'] or '') else AMBER}")
+                t.append(a["reason"] or "not eligible", AMBER)
             t.append("\n")
         c = st["config"]
-        t.append(" autorun ", DIM).append(f"{c['start_time']}-{c['end_time']}  ", FG)
+        t.append(" autorun ", DIM).append(f"{c['start_time']}–{c['end_time']}  ", FG)
         runs = [(h, app.data[h]["status"]["running"]) for h in app.online() if app.data[h]["status"].get("running")]
         if c.get("paused"):
             t.append("paused on all machines", AMBER)
         elif runs:
             h, r = runs[0]
-            t.append(f"running {r.get('project')} on {h} for {ago(r.get('started'))}", CYAN)
+            t.append("● ", BLUE).append(f"running {r.get('project')} on ", FG).append(h, CYAN)
+            t.append(f" for {ago(r.get('started'))}", DIM)
         elif st["window"]["inside"]:
-            t.append("in window, ", GREEN).append(f"next: {st['decision']['reason']}", DIM)
+            t.append("in window", TEAL).append(f" · next: {st['decision']['reason']}", DIM)
         else:
             m = st["window"]["opens_in_min"]
-            t.append(f"idle, starts in {m // 60}h {m % 60}m", FG)
+            t.append("idle", FG).append(f" · starts in {m // 60}h {m % 60}m", DIM)
         no_timer = [h for h in app.online() if app.data[h]["status"].get("timer") is False
                     and any(p["enabled"] for p in app.data[h]["status"]["projects"])]
         if no_timer:
@@ -167,7 +172,7 @@ class HomeScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(id="crumb", classes="top")
         yield Overview(id="overview")
-        yield DataTable(id="projects", cursor_type="row", zebra_stripes=True, cursor_foreground_priority="renderable")
+        yield Table(id="projects")
         yield Input(placeholder="filter by name or path (esc clears)", id="filter")
         yield KeyBar()
 
@@ -189,7 +194,7 @@ class HomeScreen(Screen):
         """(key, title, width) with the name and path columns taking the spare room."""
         fixed = [("machine", "machine", 8), ("live", "live", 18), ("seen", "seen", 7), ("today", "today", 6),
                  ("prio", "priority", 11), ("autorun", "autorun", 8)]
-        spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4
+        spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
         name = max(12, min(24, spare // 2))
         return [("name", "project", name), ("path", "path", max(10, spare - name))] + fixed
 
@@ -223,14 +228,14 @@ class HomeScreen(Screen):
             dim = None if live else DIM
             st = (p["state"] if app.data[h]["ok"] is not False else "offline") if p else None
             gone = "forgotten" if sp.get("forgotten") else "closed"
-            cells = [Text(sp["name"], dim or f"bold {FG}"), Text(short_path(sp["path"], cols[1][2]), DIM),
-                     Text(sp["machine"] or "local", dim or BLUE),
+            cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
+                     Text(sp["machine"] or "local", dim or CYAN),
                      (live_text(sp["agents"]) if sp["agents"] else Text("shell only", DIM)) if live else Text(gone, DIM),
                      Text("now" if live else ago(sp.get("seen")), DIM),
                      Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
                      (bar(p["priority"], 100, 6, color=MAGENTA).append(f" {p['priority']:>3}", FG)
                       if p and p["enabled"] else Text("")),
-                     Text(st, STATE_COLOR.get(st, FG)) if st else Text("")]
+                     state_text(st) if st else Text("")]
             t.add_row(*cells)
             self.rows.append(sp["key"])
         if keep in self.rows:
@@ -331,7 +336,7 @@ class ProjectScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(id="crumb", classes="top")
         yield Static(id="head")
-        yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True, cursor_foreground_priority="renderable")
+        yield Table(id="sessions")
         with VerticalScroll(id="preview"):
             yield Static(id="previewtext")
         yield Static(id="strip")
@@ -340,7 +345,7 @@ class ProjectScreen(Screen):
     def on_mount(self):
         t = self.query_one(DataTable)
         t.border_title = "sessions"
-        what = max(30, min(90, self.app.size.width - 4 - 2 * 5 - (9 + 8 + 7 + 4)))
+        what = max(30, min(90, self.app.size.width - 7 - 2 * 5 - (9 + 8 + 7 + 4)))
         for k, title, w in (("state", "state", 9), ("when", "when", 8), ("what", "session", what),
                             ("tokens", "tokens", 7), ("acct", "acct", 4)):
             t.add_column(title, key=k, width=w)
@@ -428,13 +433,13 @@ class ProjectScreen(Screen):
         agents = (live or {}).get("agents", [])
         live_ids = {a["session_id"] for a in agents if a.get("session_id")}
         for a in agents:
-            dot = "●" if a["state"] != "idle" else "○"
-            what = Text(a.get("title") or a["agent"], f"bold {FG}").append(f"  {a['target']}", CYAN)
+            what = Text(a.get("title") or a["agent"], FG).append(f"  {a['target']}", CYAN)
             if notes.get(a.get("session_id")):
                 what.append(f"  {notes[a['session_id']]}", DIM)
             if a.get("turn"):
                 what.append(f"  turn {a['turn']}", DIM)
-            t.add_row(Text(f"{dot} {a['state']}", LIVE_COLOR[a["state"]]), Text("now", FG), what, Text("-", DIM), Text(""))
+            t.add_row(Text(f"{LIVE_GLYPH[a['state']]} ", LIVE_COLOR[a["state"]]).append(a["state"], FG),
+                      Text("now", DIM), what, Text("-", DIM), Text(""))
             self.rows.append({"key": "live:" + a["target"], "live": a})
         for s in past or []:
             if s["id"] in live_ids:
@@ -457,7 +462,7 @@ class ProjectScreen(Screen):
         self.query_one(KeyBar).refresh(layout=True)
 
     def render_strip(self, h, p):
-        t = Text().append(" autorun ", f"{INK} on {MAGENTA}").append(" ")
+        t = Text().append(" autorun ", f"bold {MAGENTA}").append(" ")
         if not p:
             t.append("off for this project", DIM).append(" · ", DIM).append("m marks it for autorun", DIM)
             return self.query_one("#strip", Static).update(t)
@@ -466,14 +471,14 @@ class ProjectScreen(Screen):
             t.append("disabled", DIM).append(" · ", DIM).append("e turns it on, r runs it once", DIM)
         else:
             t.append_text(bar(p["priority"], 100, 8, color=MAGENTA)).append(f" {p['priority']}  ", FG)
-            t.append(p["state"], STATE_COLOR.get(p["state"], FG))
+            t.append_text(state_text(p["state"]))
             d = st.get("decision", {})
             t.append(" · next: ", DIM).append(d.get("reason", "-") if d.get("project") in (None, p["name"]) else
                                              f"{d.get('project')} first", FG)
         lr = p.get("last_run")
         if lr:
             ok = lr["exit"] == 0
-            t.append("   last run ", DIM).append(f"{ago(lr['end'])} ago ", FG).append("✓ " if ok else "✗ ", GREEN if ok else RED)
+            t.append("   last run ", DIM).append(f"{ago(lr['end'])} ago ", DIM).append("✓ " if ok else "✕ ", TEAL if ok else RED)
             t.append((lr.get("summary") or "").replace("\n", " "), DIM)
         self.query_one("#strip", Static).update(t)
 
@@ -704,40 +709,60 @@ class AutorunApp(App):
     BINDINGS = [Binding("escape", "close", show=False, priority=True), Binding("q", "close", show=False, priority=True),
                 Binding("backspace", "back", show=False)]
     CSS = """
-    Screen { background: $background; }
-    .top { height: 1; background: $panel; }
-    #overview { height: auto; max-height: 7; background: $boost; }
-    DataTable { border: round $accent 50%; height: 1fr; border-title-color: $text; }
-    DataTable:focus { border: round $accent; }
-    DataTable > .datatable--cursor { background: #3b4261; text-style: bold; }
-    #head { height: auto; padding: 0 1; }
+    /* Tokyo Night: palette in theme.py, as $tn-* variables. Explicit backgrounds everywhere,
+       so nothing shows through in an hc-tui popup. */
+    Screen { background: $tn-bg; color: $tn-fg; }
+    ModalScreen { background: $tn-bg-dark 60%; }
+    .top { height: 1; background: $tn-bg-dark; }
+    #overview { height: auto; max-height: 7; background: $tn-bg; padding: 0 0 0 0; }
+    DataTable { background: $tn-bg; border: round $tn-border; height: 1fr; scrollbar-size-vertical: 1;
+        border-title-color: $tn-blue; border-subtitle-color: $tn-comment; }
+    DataTable:focus { border: round $tn-border; background-tint: $tn-bg 0%; }
+    DataTable:focus > .datatable--header { background-tint: $tn-bg 0%; }
+    DataTable > .datatable--header-cursor { background: $tn-selection; }
+    DataTable > .datatable--header-hover { background: $tn-bg; }
+    DataTable > .datatable--header { background: $tn-bg; color: $tn-comment; text-style: none; }
+    DataTable > .datatable--cursor { background: $tn-selection; color: $tn-fg; text-style: none; }
+    DataTable:focus > .datatable--cursor { background: $tn-selection; }
+    DataTable > .datatable--hover { background: $tn-bg; }
+    DataTable > .datatable--header-hover { background: $tn-bg; }
+    DataTable > .datatable--fixed { background: $tn-bg; }
+    #head { height: auto; padding: 0 1; background: $tn-bg; }
     #sessions { height: 2fr; }
-    #preview { height: 3fr; border: round $primary 40%; padding: 0 1; border-title-color: $text; }
-    #strip { height: 1; background: $boost; text-wrap: nowrap; text-overflow: ellipsis; }
+    #preview { height: 3fr; border: round $tn-border; padding: 0 1; background: $tn-bg;
+        border-title-color: $tn-blue; }
+    #strip { height: 1; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
     #hint { height: 1; }
     LogScreen, SettingsScreen, ProjectForm, ConfirmScreen, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }
-    #choices { height: 1fr; }
-    #logbox { width: 90%; height: 85%; border: round $accent; background: $surface; padding: 0 1; }
+    #choices { height: 1fr; background: $tn-bg; border: none; }
+    #logbox { width: 90%; height: 85%; border: round $tn-border; background: $tn-bg; padding: 0 1;
+        border-title-color: $tn-blue; }
     .form { grid-size: 2; grid-columns: 18 40; grid-rows: 3; width: 64; height: auto;
-        border: round $accent; background: $surface; padding: 0 2; border-title-color: $text;
-        border-subtitle-color: $text-muted; }
-    .form Label { padding: 1 0; }
-    .error { color: $error; column-span: 2; height: 1; padding: 0; }
-    .dialog { width: 64; height: auto; border: round $accent; background: $surface; padding: 1 2;
-        border-title-color: $text; }
+        border: round $tn-border; background: $tn-bg; padding: 0 2; border-title-color: $tn-blue;
+        border-subtitle-color: $tn-comment; }
+    .form Label { padding: 1 0; color: $tn-fg-dark; }
+    .error { color: $tn-red; column-span: 2; height: 1; padding: 0; }
+    .dialog { width: 64; height: auto; border: round $tn-border; background: $tn-bg; padding: 1 2;
+        border-title-color: $tn-blue; }
     .dialog .msg { margin-bottom: 1; }
     .buttons { height: auto; align: right middle; }
     .buttons Button { margin-left: 2; }
     .span { column-span: 2; }
-    #budgets { height: auto; }
-    BudgetPanel { border: round $primary 50%; padding: 1 1; width: 1fr; height: 14;
-        border-title-color: $text; border-title-style: bold; }
-    BudgetPanel:focus { border: round $accent; }
+    Input { background: $tn-bg-highlight; border: tall $tn-bg-highlight; color: $tn-fg; }
+    Input:focus { border: tall $tn-blue; }
+    #filter { margin: 0 1; }
+    Toast { background: $tn-bg-highlight; color: $tn-fg; }
+    #budgets { height: auto; background: $tn-bg; }
+    BudgetPanel { border: round $tn-border; padding: 1 1; width: 1fr; height: 14; background: $tn-bg;
+        border-title-color: $tn-blue; border-title-style: none; }
+    BudgetPanel:focus { border: round $tn-blue; }
     """
 
     def __init__(self, popup=False):
         super().__init__()
+        self.register_theme(THEME)
+        self.theme = THEME.name
         self.popup = popup
         cfg = load_hosts()
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
@@ -853,7 +878,6 @@ class AutorunApp(App):
         return (h, p) if p else (None, None)
 
     def on_mount(self):
-        self.theme = "tokyo-night"
         if self.mem.pop("migrated", False):
             self.save_mem()
         try:

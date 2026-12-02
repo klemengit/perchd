@@ -14,7 +14,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import DataTable, Static
 
-from autorun.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, ConfirmScreen, InputScreen,
+from autorun.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, ConfirmScreen, InputScreen, Table,
                         KeyBar, PickHostScreen, ago, bar, crumb)
 
 
@@ -55,7 +55,7 @@ class BudgetPanel(Widget, can_focus=True):
         t = Text()
         for i, d in enumerate(b["days"]):
             sel = i == self.row and self.has_focus
-            line = Text("›" if i == self.row else " ", f"bold {MAGENTA}")
+            line = Text("▎", BLUE) if sel else Text("›" if i == self.row else " ", DIM)
             line.append(f"Day {d['day']}  {d['weekday']}  ", f"bold {FG}" if d["today"] else FG)
             line.append_text(bar(d["cap"], scale, w, color=MAGENTA)).append(f" {d['cap']:>4g}%  ", FG)
             if d["spent"] is None:
@@ -64,9 +64,9 @@ class BudgetPanel(Widget, can_focus=True):
                 col = RED if d["spent"] > d["cap"] else AMBER if d["spent"] > 0.9 * d["cap"] else GREEN
                 line.append(f"spent {d['spent']:.1f}%", col)
             if d["today"]:
-                line.stylize("on #292e42")
+                line.stylize(f"on {TRACK}")
             if sel:
-                line.stylize("on #3b4261")
+                line.stylize(f"on {SELECTION}")
             t.append_text(line.append("\n"))
         over = b["cap_sum"] > 100
         t.append("\ncaps sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", RED if over else GREEN)
@@ -116,14 +116,14 @@ class AccountsScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Static(crumb("projects", "accounts", right="per machine; autorun skips disabled accounts"),
                      classes="top")
-        t = DataTable(id="acctable", cursor_type="row", zebra_stripes=True, cursor_foreground_priority="renderable")
+        t = Table(id="acctable")
         t.border_title = "accounts"
         yield t
         yield KeyBar()
 
     def on_mount(self):
         t = self.query_one(DataTable)
-        for c, w in (("host", 8), ("#", 2), ("email", 22), ("alias", 8), ("state", 8),
+        for c, w in (("host", 8), ("#", 2), ("email", 30), ("alias", 8), ("state", 10),
                      ("usage", 6), ("5h", 11), ("7d", 11)):
             t.add_column(c, width=w)
         self.fill()
@@ -145,9 +145,9 @@ class AccountsScreen(Screen):
                 continue
             for a in d["status"]["accounts"]:
                 dis = a.get("disabled")
-                t.add_row(Text(h, BLUE), a["number"], a["email"], Text(a.get("alias") or "-", MAGENTA),
-                          Text("disabled" if dis else "enabled", AMBER if dis else GREEN),
-                          Text(a.get("usage_status", "?"), FG if a.get("usage_status") == "ok" else RED),
+                t.add_row(Text(h, CYAN), Text(a["number"], DIM), Text(a["email"], FG), Text(a.get("alias") or "-", MAGENTA),
+                          Text("○ disabled", AMBER) if dis else Text("● enabled", TEAL),
+                          Text(a.get("usage_status", "?"), DIM if a.get("usage_status") == "ok" else RED),
                           bar(a["h5"], 100, 5).append(f" {a['h5'] if a['h5'] is not None else '-':>4}%"),
                           bar(a["d7"], 100, 5).append(f" {a['d7'] if a['d7'] is not None else '-':>4}%"))
                 self.rows.append((h, a))
