@@ -1134,7 +1134,7 @@ class AutorunApp(App):
     Screen { background: $tn-bg; color: $tn-fg; }
     ModalScreen { background: $tn-bg-dark 60%; }
     .top { height: 1; background: $tn-bg-dark; }
-    #overview { height: auto; max-height: 7; background: $tn-bg; padding: 0 0 0 0; }
+    #overview { height: auto; max-height: 7; background: $tn-bg; margin: 1 0; }
     #projbox { height: 1fr; border: round $tn-border; background: $tn-bg;
         border-title-color: $tn-blue; border-subtitle-color: $tn-comment; }
     #projbox DataTable, #projbox DataTable:focus { border: none; scrollbar-size-horizontal: 0; }
