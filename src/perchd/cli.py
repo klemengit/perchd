@@ -236,8 +236,19 @@ def migrate_units():
 CLIENT_CHOICES = ("auto", "hc-tui", "herdr-app", "attach")
 
 
+def user_path():
+    """Put ~/.local/bin on PATH: ssh commands and the systemd timer start without it,
+    and cswap, claude and uv are usually installed there."""
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    for d in (Path.home() / ".local" / "bin",):
+        if d.is_dir() and str(d) not in path:
+            path.insert(0, str(d))
+    os.environ["PATH"] = os.pathsep.join(path)
+
+
 def main():
     """Parse arguments and dispatch."""
+    user_path()
     ap = argparse.ArgumentParser(prog="perchd", description="Without a command: open the hub (same as `perchd tui`).")
     ap.add_argument("--popup", action="store_true", help="with no command: open the hub as an hc-tui popup")
     ap.add_argument("--client", choices=CLIENT_CHOICES,
