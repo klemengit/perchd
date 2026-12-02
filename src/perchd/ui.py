@@ -48,71 +48,13 @@ def bar(value, maxv, width, marker=None, color=None):
 
 
 class Table(DataTable):
-    """DataTable with a thin blue bar (▎) left of the selected row, in the row-label gutter."""
+    """DataTable with perchd's defaults: row cursor, no zebra stripes, cell colours kept on the cursor row."""
 
     def __init__(self, **kw):
         kw.setdefault("cursor_type", "row")
         kw.setdefault("zebra_stripes", False)
         kw.setdefault("cursor_foreground_priority", "renderable")
         super().__init__(**kw)
-        self.show_row_labels = True
-        self._marked = None
-
-    def add_row(self, *cells, **kw):
-        kw.setdefault("label", Text(" "))
-        return super().add_row(*cells, **kw)
-
-    def clear(self, columns=False):
-        self._marked = None
-        return super().clear(columns)
-
-    def _gutter_changed(self):
-        """Redraw everything when the label gutter appears or changes width.
-
-        Textual adds the gutter on an idle pass after add_row; rows drawn before it
-        stay cached without it (the cursor row is then the only one indented).
-        """
-        gutter = (self._labelled_row_exists, self._row_label_column_width)
-        if gutter == getattr(self, "_gutter", None):
-            return False
-        self._gutter = gutter
-        self._clear_caches()
-        self.refresh()
-        return True
-
-    def _update_dimensions(self, new_rows):
-        super()._update_dimensions(new_rows)
-        self._gutter_changed()
-
-    def on_data_table_row_highlighted(self, ev):
-        self.mark()
-
-    def mark(self):
-        """Move the ▎ to the cursor row."""
-        try:
-            key = self.coordinate_to_cell_key((self.cursor_row, 0)).row_key if self.row_count else None
-        except Exception:
-            key = None
-        if key == self._marked:
-            return
-        for k, label in ((self._marked, " "), (key, "▎")):
-            if k is not None and k in self.rows:
-                self.rows[k].label = Text(label, BLUE)
-        old, self._marked = self._marked, key
-        if self._gutter_changed():
-            return
-        # Drop cached renders of the two changed rows only; clearing every
-        # cache redraws the whole table and costs ~100 ms per cursor move.
-        gone = {k for k in (old, key) if k is not None}
-        for cache in (self._cell_render_cache, self._row_render_cache):
-            for ck in [ck for ck in cache.keys() if ck[0] in gone]:
-                cache.discard(ck)
-        for k in gone:
-            if k in self.rows:
-                i = self.get_row_index(k)
-                for ck in [ck for ck in self._row_renderable_cache.keys() if ck[1] == i]:
-                    self._row_renderable_cache.discard(ck)
-                self.refresh_row(i)
 
 
 def ago(iso):
