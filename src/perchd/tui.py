@@ -30,9 +30,10 @@ from datetime import datetime, timezone
 
 from rich.text import Text
 from textual import work
+from textual.css.query import NoMatches
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Input, Static
 
@@ -348,8 +349,8 @@ class InboxRows:
 class HomeScreen(InboxRows, Screen):
     """Project folders on all machines, waiting-for-you first; recent closed ones dimmed below.
 
-    The inbox is one summary row above the projects (Enter or `i` opens InboxScreen); a filter text
-    also lists the matching inbox sessions under it.
+    The inbox is one summary line above the projects table (click it or press `i` to open InboxScreen);
+    a filter text also lists the matching inbox sessions at the top of the table.
     """
 
     BINDINGS = [
@@ -377,7 +378,7 @@ class HomeScreen(InboxRows, Screen):
         sp = self.space()
         _, p = self.app.marked(sp) if sp else (None, None)
         ib = self.inbox_cur()
-        k = [("j k", "move"), ("l ⏎", "open")] if sp or ib or self.on_summary() else []
+        k = [("j k", "move"), ("l ⏎", "open")] if sp or ib else []
         if ib:
             k += self.inbox_keys(ib)
         k += [("i", "inbox"), ("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
@@ -410,14 +411,16 @@ class HomeScreen(InboxRows, Screen):
     def compose(self) -> ComposeResult:
         yield Static(id="crumb", classes="top")
         yield Overview(id="overview")
-        yield Table(id="projects")
+        with Vertical(id="projbox"):  # the box with the title; the strip and the table share it
+            yield Static(id="inbox-sum")
+            yield Table(id="projects")
         yield Input(placeholder="filter by name or path, @machine (esc clears)", id="filter")
         yield KeyBar()
 
     def on_mount(self):
         self.rows: list[str] = []
         self.query_one("#filter").display = False
-        self.query_one(DataTable).border_title = "projects (folders)"
+        self.query_one("#projbox").border_title = "projects (folders)"
         try:  # the last machine filter, kept across popup openings
             m = json.loads(core.state("hub_view.json").read_text()).get("machine")
             self.machine = m if m in self.app.hosts else None
@@ -470,9 +473,16 @@ class HomeScreen(InboxRows, Screen):
         self.irows = {}
         ib, older = self.inbox_select(machines, q, self.show_all, self.only_closed) if q else ([], 0)
         hidden += older
-        if app.inbox_rows() or app.inbox:
-            t.add_row(Text("inbox", f"bold {MAGENTA}"), self.inbox_summary(machines), *[""] * (len(cols) - 2))
-            self.rows.append("sum:inbox")
+        strip = self.query_one("#inbox-sum", Static)
+        has_inbox = bool(app.inbox_rows() or app.inbox)
+        strip.display = has_inbox
+        if has_inbox:
+            line = Text("inbox  ", f"bold {MAGENTA}")
+            line.append_text(self.inbox_summary(machines))
+            strip.update(line)
+        if ib:  # filter hits: the matching sessions on top, under a small heading
+            t.add_row(Text("inbox", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
+            self.rows.append("hdr:inbox")
             for r in ib:
                 t.add_row(*inbox_cells(r, cols[1][2]), "", "", "")
                 self.rows.append(r["key"])
@@ -509,16 +519,15 @@ class HomeScreen(InboxRows, Screen):
             self.rows.append(sp["key"])
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
-        else:  # the first project row, or the first row that is not a heading
-            first = next((i for i, k in enumerate(self.rows) if k in app.mem["folders"] and not k.startswith("inbox:")),
-                         next((i for i, k in enumerate(self.rows) if k != "sum:inbox" and not k.startswith("hdr:")), 0))
-            t.move_cursor(row=first)
-            t.scroll_to(y=0, animate=False)  # keep the inbox line above the first project in view
+        else:  # the first row that is not a heading
+            t.move_cursor(row=next((i for i, k in enumerate(self.rows) if not k.startswith("hdr:")), 0))
+            t.scroll_to(y=0, animate=False)
         self.hidden = hidden
         extra = ([", ".join(machines) or "no machine"] if machines is not None else []) + \
             (["closed only"] if self.only_closed else [])
-        t.border_title = " · ".join(["projects", *extra]) if extra else "projects (folders)"
-        t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
+        box = self.query_one("#projbox")
+        box.border_title = " · ".join(["projects", *extra]) if extra else "projects (folders)"
+        box.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
                              "no project folders yet" if not self.rows else
                              f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
         self.query_one(KeyBar).refresh(layout=True)
@@ -527,9 +536,10 @@ class HomeScreen(InboxRows, Screen):
         t = self.query_one(DataTable)
         return self.app.mem["folders"].get(self.rows[t.cursor_row]) if 0 <= t.cursor_row < len(self.rows) else None
 
-    def on_summary(self):
-        t = self.query_one(DataTable)
-        return 0 <= t.cursor_row < len(self.rows) and self.rows[t.cursor_row] == "sum:inbox"
+    def on_click(self, ev):
+        super().on_click(ev)
+        if ev.widget is not None and ev.widget.id == "inbox-sum":
+            self.action_inbox()
 
     def action_inbox(self):
         self.app.push_screen(InboxScreen())
@@ -556,8 +566,6 @@ class HomeScreen(InboxRows, Screen):
         sp = self.space()
         if sp:
             return self.app.push_screen(ProjectScreen(sp["key"]))
-        if self.on_summary():
-            return self.action_inbox()
         r = self.inbox_cur()
         if r:
             self.open_inbox(r)
@@ -1121,6 +1129,10 @@ class AutorunApp(App):
     ModalScreen { background: $tn-bg-dark 60%; }
     .top { height: 1; background: $tn-bg-dark; }
     #overview { height: auto; max-height: 7; background: $tn-bg; padding: 0 0 0 0; }
+    #projbox { height: 1fr; border: round $tn-border; background: $tn-bg;
+        border-title-color: $tn-blue; border-subtitle-color: $tn-comment; }
+    #projbox DataTable, #projbox DataTable:focus { border: none; scrollbar-size-horizontal: 0; }
+    #inbox-sum { height: 2; background: $tn-bg; border-bottom: solid $tn-border; padding: 0 1; }
     DataTable { background: $tn-bg; border: round $tn-border; height: 1fr; scrollbar-size-vertical: 1;
         border-title-color: $tn-blue; border-subtitle-color: $tn-comment; }
     DataTable:focus { border: round $tn-border; background-tint: $tn-bg 0%; }
@@ -1497,7 +1509,10 @@ class AutorunApp(App):
     def changed(self):
         """Tell the visible screen to redraw from the current data."""
         if hasattr(self.screen, "refresh_view"):
-            self.screen.refresh_view()
+            try:
+                self.screen.refresh_view()
+            except NoMatches:  # a screen just pushed and not composed yet; its on_mount draws it
+                pass
 
     # ------------------------------------------------------------ remote calls
     def cmd(self, host, *args):

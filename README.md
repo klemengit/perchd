@@ -219,7 +219,7 @@ question in the key bar: y yes · n (or Esc) no.
 |---|---|
 | l, →, Enter | open the folder |
 | / | filter by name or path (Esc clears it) |
-| i | open the inbox screen (also Enter or l on the inbox line) |
+| i | open the inbox screen (also a click on the inbox line) |
 | o | only closed folders (no live terminal) / all; combines with / |
 | 0 / 1-9 | all machines / only the n-th machine in hosts.toml (again: all); `@name` in the filter does the same |
 | m | mark for autorun (or unmark) |
@@ -260,13 +260,13 @@ raw terminal screen.
 
 The config key `inbox` (default `[]`, for example `["~/assistant"]`) lists folders where you
 start loose questions. The home screen shows them as one line above the projects
-(`inbox  9 sessions, 1 live`, with waiting and working counts). Enter, l or `i` on
-the home screen opens the inbox screen: one row per session (title or first prompt,
+(`inbox  9 sessions, 1 live`, with waiting and working counts). `i` or a click on the line
+opens the inbox screen: one row per session (title or first prompt,
 note, machine, live state, age), live ones first. Sessions from the last 14 days
 are listed (hosts.toml `recent_days`); older ones and ones marked done are folded
 into "+N more", and H shows them. `/` filters by title, first prompt and note, `0-9`
 by machine, h, left or Esc go back. A filter text on the home screen also lists the
-matching inbox sessions under the inbox line, with the same keys.
+matching inbox sessions at the top of the table, with the same keys.
 
 | Inbox row | |
 |---|---|
