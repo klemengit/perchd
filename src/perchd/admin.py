@@ -38,9 +38,7 @@ class BudgetPanel(Widget, can_focus=True):
         self.refresh()
 
     def action_adjust(self, d):
-        day = self.b["days"][self.row]
-        if day["past"] and not day["today"]:
-            return self.app.notify("past day: its allowance is already counted", severity="warning")
+        day = self.b["days"][self.row]  # a weekday's allowance, for this and the next weeks
         new = max(0.0, day["cap"] + d)
         for x in self.b["days"]:  # caps are per weekday, so the same weekday follows
             if x["weekday"] == day["weekday"]:
