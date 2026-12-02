@@ -339,7 +339,7 @@ class InboxRows:
             self.refresh_view()
 
     def on_data_table_row_highlighted(self, ev):
-        self.query_one(KeyBar).refresh(layout=True)
+        self.query_one(KeyBar).sync()
 
     def on_screen_resume(self):
         self.refresh_view()
@@ -539,7 +539,7 @@ class HomeScreen(InboxRows, Screen):
         box.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
                              "no project folders yet" if not self.rows else
                              f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
-        self.query_one(KeyBar).refresh(layout=True)
+        self.query_one(KeyBar).sync()
 
     def space(self):
         t = self.query_one(DataTable)
@@ -708,7 +708,7 @@ class InboxScreen(InboxRows, Screen):
         folders_ = sorted({r["inbox"] for r in ib})
         t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
                              " · ".join(short_path(x, 40) for x in folders_) if ib else "no inbox sessions")
-        self.query_one(KeyBar).refresh(layout=True)
+        self.query_one(KeyBar).sync()
 
     def action_back(self):
         self.app.pop_screen()
@@ -912,7 +912,7 @@ class ProjectScreen(Screen):
             t.move_cursor(row=keys.index(keep))
         self.render_strip(h, p)
         self.show_preview()
-        self.query_one(KeyBar).refresh(layout=True)
+        self.query_one(KeyBar).sync()
 
     def render_strip(self, h, p):
         t = Text().append(" autorun ", f"bold {MAGENTA}").append(" ")
@@ -941,7 +941,7 @@ class ProjectScreen(Screen):
 
     def on_data_table_row_highlighted(self, ev):
         self.show_preview()
-        self.query_one(KeyBar).refresh(layout=True)
+        self.query_one(KeyBar).sync()
 
     def show_preview(self):
         r = self.selected()
@@ -970,7 +970,7 @@ class ProjectScreen(Screen):
         if r and "live" in r and r["live"].get("session_id"):
             self.raw = not self.raw
             self.show_preview()
-            self.query_one(KeyBar).refresh(layout=True)
+            self.query_one(KeyBar).sync()
 
     def action_page(self, d):
         pv = self.query_one("#preview")

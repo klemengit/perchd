@@ -80,9 +80,19 @@ class Table(DataTable):
         for k, label in ((self._marked, " "), (key, "▎")):
             if k is not None and k in self.rows:
                 self.rows[k].label = Text(label, BLUE)
-        self._marked = key
-        self._clear_caches()
-        self.refresh()
+        old, self._marked = self._marked, key
+        # Drop cached renders of the two changed rows only; clearing every
+        # cache redraws the whole table and costs ~100 ms per cursor move.
+        gone = {k for k in (old, key) if k is not None}
+        for cache in (self._cell_render_cache, self._row_render_cache):
+            for ck in [ck for ck in cache.keys() if ck[0] in gone]:
+                cache.discard(ck)
+        for k in gone:
+            if k in self.rows:
+                i = self.get_row_index(k)
+                for ck in [ck for ck in self._row_renderable_cache.keys() if ck[1] == i]:
+                    self._row_renderable_cache.discard(ck)
+                self.refresh_row(i)
 
 
 def ago(iso):
@@ -132,6 +142,15 @@ class KeyBar(Static):
     """
 
     DEFAULT_CSS = "KeyBar { dock: bottom; height: auto; background: $tn-bg-dark; padding: 0 1; }"
+
+    _shown = None
+
+    def sync(self):
+        """Redraw only when the hints changed (cheap on every cursor move)."""
+        t = self.render()
+        if t.plain != self._shown:
+            self._shown = t.plain
+            self.refresh(layout=True)
 
     def render(self):
         ask = getattr(self.app, "asking", None)
