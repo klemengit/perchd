@@ -121,7 +121,7 @@ The key bar at the bottom shows only the keys that apply to the selected row.
 | x / H | forget a closed folder / show hidden folders |
 | m | mark the folder for autorun (again: unmark, settings kept) |
 | - + / space / r | autorun priority / pause / run now |
-| b / c / s / S | budget / accounts / settings on all hosts / edit config files |
+| b / c / s / S | budget / accounts / settings list (Enter edits a value, saved on all machines) / edit config files |
 | q | close the hub |
 
 Every key, the inbox keys and the exact rules for where a session opens are in

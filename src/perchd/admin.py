@@ -14,7 +14,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import DataTable, Static
 
-from perchd.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InputScreen, Table,
+from perchd.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InlinePrompt, InputScreen, Table,
                         KeyBar, PickHostScreen, ago, bar, crumb)
 
 
@@ -232,3 +232,74 @@ class AccountsScreen(Screen):
         ok, _ = await self.run_cswap(dst, "import", "-", stdin=data.encode())
         if ok:
             self.app.notify(f"accounts copied {src} -> {dst}")
+
+
+class SettingsScreen(Screen):
+    """Global settings, one row each; Enter edits a value and saves it on every online machine."""
+
+    FIELDS = [("start_time", "window start", "autorun starts (HH:MM)"), ("end_time", "window end", "autorun stops (HH:MM)"),
+              ("daily_cap_pct", "daily allowance %", "% of the weekly quota per day, adds up over the week"),
+              ("max_5h_pct", "max 5-hour %", "no new run above this 5-hour usage"),
+              ("max_7d_pct", "max 7-day %", "no new run above this weekly usage"),
+              ("max_minutes", "max minutes per run", "0 = no limit")]
+    BINDINGS = [Binding("enter", "edit", priority=True), Binding("e,l,right", "edit", show=False),
+                Binding("escape,h,left", "app.pop_screen", show=False), Binding("j", "cursor(1)", show=False),
+                Binding("k", "cursor(-1)", show=False)]
+    KEYS = [("esc h", "back"), ("j k", "move"), ("⏎ e", "edit and save on all machines")]
+
+    def compose(self) -> ComposeResult:
+        yield Static(crumb("projects", "settings", right="all machines"), classes="top")
+        t = Table(id="settable")
+        t.border_title = "settings"
+        yield t
+        yield KeyBar()
+
+    def on_mount(self):
+        t = self.query_one(DataTable)
+        for c, w in (("setting", 22), ("value", 10), ("", 60)):
+            t.add_column(c, width=w)
+        self.refresh_view()
+        t.focus()
+
+    def check_action(self, action, parameters):
+        """Enter in the prompt submits it; it does not start another edit."""
+        return not (action == "edit" and isinstance(getattr(self.app.focused, "parent", None), InlinePrompt))
+
+    def cfg(self):
+        return (self.app.main_status() or {}).get("config", {})
+
+    def refresh_view(self):
+        t, cfg = self.query_one(DataTable), self.cfg()
+        keep = t.cursor_row
+        t.clear()
+        for key, label, hint in self.FIELDS:
+            t.add_row(Text(label, FG), Text(str(cfg.get(key, core.DEFAULTS[key])), CYAN), Text(hint, DIM))
+        t.commit()
+        t.move_cursor(row=keep)
+
+    def action_cursor(self, d):
+        t = self.query_one(DataTable)
+        t.action_cursor_down() if d > 0 else t.action_cursor_up()
+
+    def action_edit(self):
+        key, label, _ = self.FIELDS[self.query_one(DataTable).cursor_row]
+        old = self.cfg().get(key, core.DEFAULTS[key])
+
+        def done(text):
+            val = parse_setting(key, text)
+            if val is None:
+                return self.app.notify(f"{label}: " + ("use HH:MM, 00:00 to 23:59" if key.endswith("time")
+                                                       else "use a number, 0 or more"), severity="error")
+            if val != old:
+                self.app.set_setting(key, val)
+        self.app.prompt(f"{label}: ", str(old), done)
+
+
+def parse_setting(key, text):
+    """Value of a setting typed as text: 'HH:MM' for times, a number >= 0 otherwise; None if invalid."""
+    text = text.strip()
+    if key.endswith("time"):
+        h, _, m = text.partition(":")
+        return f"{int(h):02d}:{int(m):02d}" if h.isdigit() and m.isdigit() and int(h) < 24 and int(m) < 60 else None
+    v = core.parse_value(text)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None

@@ -208,7 +208,7 @@ question in the key bar: y yes · n (or Esc) no.
 | r | autorun: run now (ignores the run window, not the cap) |
 | space / u / e / A / L | pause / unblock / edit / change account / last run output |
 | b / c | budget screen / cswap accounts screen |
-| p / s | pause everything / settings (all hosts) |
+| p / s | pause everything / settings list: Enter edits a value, saved on all machines |
 | S | open config.toml and hosts.toml in $VISUAL/$EDITOR (nvim if unset); reloaded on exit |
 | R / q | refresh / close the hub |
 

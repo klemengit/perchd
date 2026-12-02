@@ -1215,7 +1215,7 @@ class AutorunApp(App):
         border-title-color: $tn-blue; }
     #strip { height: 1; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
     #hint { height: 1; }
-    LogScreen, SettingsScreen, ProjectForm, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
+    LogScreen, ProjectForm, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }
     #choices { height: 1fr; background: $tn-bg; border: none; }
     #logbox { width: 90%; height: 85%; border: round $tn-border; background: $tn-bg; padding: 0 1;
@@ -2269,20 +2269,18 @@ class AutorunApp(App):
         self.action_refresh()
 
     def action_settings(self):
-        st = self.main_status()
-        if not st:
-            return
-        from perchd.ui import SettingsScreen
+        if self.main_status():
+            from perchd.admin import SettingsScreen
+            self.push_screen(SettingsScreen())
 
-        def apply(changes):
-            for k, v in (changes or {}).items():
-                for h in self.online():
-                    self.data[h]["status"]["config"][k] = v
-                    self.send(h, "set", k, json.dumps(v))
-            if changes:
-                self.notify(f"saved {', '.join(changes)} on {len(self.online())} machine(s)")
-                self.changed()
-        self.push_screen(SettingsScreen(st["config"]), apply)
+    def set_setting(self, key, value):
+        """Set one global setting on every online machine (the cap is account-wide)."""
+        hosts = self.online()
+        for h in hosts:
+            self.data[h]["status"]["config"][key] = value
+            self.send(h, "set", key, json.dumps(value))
+        self.notify(f"{key} = {value} on {len(hosts)} machine(s)")
+        self.changed()
 
 
 PROCS = hc.PROCS  # perchd/ssh subprocesses share the backend's kill list

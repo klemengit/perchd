@@ -243,42 +243,6 @@ class PickHostScreen(ModalScreen):
         self.dismiss(self.query_one(Select).value if ev.button.id == "yes" else None)
 
 
-class SettingsScreen(ModalScreen):
-    """Global settings; saved to every host because the cap is account-wide."""
-
-    FIELDS = [("start_time", "Window start"), ("end_time", "Window end"),
-              ("daily_cap_pct", "Daily allowance %"), ("max_5h_pct", "Max 5-hour %"),
-              ("max_7d_pct", "Max 7-day %"), ("max_minutes", "Max minutes per run (0 = none)")]
-    BINDINGS = [Binding("escape", "dismiss(None)", "cancel")]
-
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = cfg
-
-    def compose(self) -> ComposeResult:
-        with Grid(classes="form") as g:
-            g.border_title = "Settings (all hosts)"
-            g.border_subtitle = "tab next field · esc cancel"
-            for key, label in self.FIELDS:
-                yield Label(label)
-                yield Input(str(self.cfg.get(key, core.DEFAULTS[key])), id=key)
-            with Horizontal(classes="buttons span"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Save", variant="primary", id="save")
-
-    def on_button_pressed(self, ev: Button.Pressed):
-        if ev.button.id == "cancel":
-            self.dismiss(None)
-            return
-        out = {}
-        for key, _ in self.FIELDS:
-            v = self.query_one(f"#{key}", Input).value.strip()
-            val = v if key.endswith("time") else core.parse_value(v)
-            if val != self.cfg.get(key):
-                out[key] = val
-        self.dismiss(out)
-
-
 class ProjectForm(ModalScreen):
     """Add or edit a project; `perchd add` runs on the chosen host and validates the path there."""
 
