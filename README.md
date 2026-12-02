@@ -229,6 +229,7 @@ question in the key bar: y yes · n (or Esc) no.
 | space / u / e / A / L | pause / unblock / edit / change account / last run output |
 | b / c | budget screen / cswap accounts screen |
 | p / s | pause everything / settings (all hosts) |
+| S | open config.toml and hosts.toml in $VISUAL/$EDITOR (nvim if unset); reloaded on exit |
 | R / q | refresh / close the hub |
 
 | Project (one folder) | |

@@ -163,7 +163,7 @@ class HomeScreen(Screen):
         Binding("l,right", "open", show=False),
         Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
         Binding("r", "app.run_now", "run"), Binding("b", "app.budget", "budget"), Binding("c", "app.accounts", "accounts"),
-        Binding("s", "app.settings", "settings"),
+        Binding("s", "app.settings", "settings"), Binding("S", "app.edit_config", show=False),
         Binding("space", "app.toggle_project", "pause", show=False), Binding("u", "app.unblock", "unblock", show=False),
         Binding("A", "app.cycle_account", "account", show=False), Binding("L", "app.show_log", "log", show=False),
         Binding("p", "app.pause_all", "pause all", show=False),
@@ -205,7 +205,8 @@ class HomeScreen(Screen):
             if p.get("blocked"):
                 k.append(("u", "unblock"))
             k += [("A", "account"), ("L", "log")]
-        return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("p", "pause all"), ("q", "close")]
+        return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("S", "edit config"), ("p", "pause all"),
+                    ("q", "close")]
 
     rows: list = []
     query_text = ""
@@ -985,10 +986,7 @@ class AutorunApp(App):
         cfg = load_hosts()
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
         self.backend = hc.HcBackend(cfg["hc_cmd"])
-        self.RECENT_DAYS = int(cfg["recent_days"])
-        self.inbox_shown = int(cfg["inbox_shown"])
-        self.sync_cmd = cfg["sync_cmd"]  # shown when a move's target folder is missing on the other machine
-        self.projects_dir = cfg["projects_dir"]  # default parent folder of a promoted inbox session
+        self.view_settings(cfg)
         self.data = {h: {"status": None, "ok": None, "error": None} for h in self.hosts}
         self.summ: dict = {}      # host -> {project: {tokens_today, last_activity, sessions}}
         self.live: dict = {}      # folder key -> live folder (from hc)
@@ -1826,6 +1824,41 @@ class AutorunApp(App):
             self.send(h, "set", "paused", json.dumps(val))
         self.notify("autorun paused on all machines" if val else "autorun resumed on all machines")
         self.changed()
+
+    def view_settings(self, cfg):
+        """hosts.toml settings that take effect without a restart."""
+        self.RECENT_DAYS = int(cfg["recent_days"])
+        self.inbox_shown = int(cfg["inbox_shown"])
+        self.sync_cmd = cfg["sync_cmd"]  # shown when a move's target folder is missing on the other machine
+        self.projects_dir = cfg["projects_dir"]  # default parent folder of a promoted inbox session
+
+    def action_edit_config(self):
+        """S: open config.toml and hosts.toml in $VISUAL/$EDITOR (nvim if unset), then reload them."""
+        import subprocess
+        from perchd import examples
+        cdir = core.dirs()[0]
+        cdir.mkdir(parents=True, exist_ok=True)
+        files = [cdir / "config.toml", cdir / "hosts.toml"]
+        if not files[1].exists():
+            files[1].write_text(examples.HOSTS)
+        argv = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nvim")
+        if os.path.basename(argv[0]) in ("nvim", "vim"):
+            argv.append("-O")  # side by side
+        try:
+            with self.suspend():
+                subprocess.run([*argv, *map(str, files)])
+        except Exception as e:  # SuspendNotSupported (headless tests, some terminals)
+            return self.notify(f"cannot open an editor here ({type(e).__name__}): edit {cdir}", severity="warning")
+        try:
+            cfg = load_hosts()
+            core.load_config()
+        except Exception as e:
+            return self.notify(f"config has an error: {e}", severity="error", timeout=10)
+        self.view_settings(cfg)
+        if cfg["hosts"] != self.hosts or cfg["remote_cmd"] != self.remote_cmd or shlex.split(cfg["hc_cmd"]) != self.backend.cmd:
+            self.notify("hosts, remote_cmd and hc_cmd take effect when the hub is opened again")
+        self.notify("config reloaded (config.toml is this machine's; s changes the settings on all machines)")
+        self.action_refresh()
 
     def action_settings(self):
         st = self.main_status()
