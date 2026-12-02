@@ -477,7 +477,7 @@ class HomeScreen(InboxRows, Screen):
         has_inbox = bool(app.inbox_rows() or app.inbox)
         strip.display = has_inbox
         if has_inbox:
-            line = Text("inbox  ", f"bold {MAGENTA}")
+            line = Text("inbox ", f"bold {MAGENTA}").append("(", DIM).append("i", BLUE).append(" opens)  ", DIM)
             line.append_text(self.inbox_summary(machines))
             strip.update(line)
         if ib:  # filter hits: the matching sessions on top, under a small heading
