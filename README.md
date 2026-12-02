@@ -28,8 +28,8 @@ perchd in the background on each machine. Say it as "perched".
 - **Inbox** for loose one-off questions, with a suggested project per session
   and promote-to-project (new folder, optional `git init`, session moved and
   resumed).
-- **Autorun.** Marked projects run unattended at night, one roadmap item per
-  run, under a daily cap per account and weekday. Several Claude accounts are
+- **Autorun.** Marked projects run unattended at night, step after step of
+  their plan, under a weekly allowance per account that grows each day. Several Claude accounts are
   handled through cswap.
 - **hc-tui popup or standalone**, Tokyo Night colours, vim keys.
 - **Agent skill.** `perchd skill install` teaches Claude Code agents the CLI.
@@ -86,8 +86,8 @@ The home screen (above) lists project folders on all machines: live ones
 first (waiting for you, then working, then idle), then closed folders with a
 session in the last 14 days. Each group lists the folder with the newest
 session activity first. A folder is the git root of a terminal's working
-directory. At the top: each account's 7-day and 5-hour usage and today's spend
-against its cap, and the autorun window.
+directory. At the top: each account's 7-day and 5-hour usage, the 7-day usage
+against the allowance so far, and the autorun window.
 
 Open a folder with `l` to see its live and past sessions and a preview of the
 selected one. For a project marked for autorun, the bottom line shows its
@@ -154,29 +154,39 @@ about 50 MB. `perchd stop` ends it.
 Press `m` on a folder to mark it for autorun. A systemd user timer runs
 `perchd tick` every 15 minutes on each machine. Inside the run window
 (default 17:00 to 07:00) each tick starts at most one unattended session
-(`claude -p`). The default prompt tells it to read the project's `ROADMAP.md`,
-do the next unchecked `- [ ]` item, tick it, commit locally and never push.
+(`claude -p`). The default prompt tells it to find the project's plan
+(CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap or plan file, open issues,
+OpenSpec changes), do the next step, run the checks, commit locally and go on
+to the following step until the plan is done. It never pushes.
 When it needs a decision, it writes the reason to `.perchd/BLOCKED` and stops;
 the hub shows the project as blocked until you clear it with `u`. Set your own
 prompt per project or for all projects in `config.toml`.
 
 A run starts only while an account is under its limits:
 
-- `daily_cap_pct` (default 8): the share of the account's weekly quota that
-  autorun may use per day, with caps per account and weekday;
+- `daily_cap_pct` (default 8): the allowance per day, in % of the account's
+  weekly quota, with values per account and weekday. The allowances add up
+  from the start of the account's week: on day 5 with 8% per day, autorun may
+  run while the 7-day usage (all usage, also your own) is below 40%. Unused
+  days carry forward within the week, never across the weekly reset;
 - `max_5h_pct` (80) and `max_7d_pct` (95): no run while the 5-hour or 7-day
   usage is above this;
-- `max_minutes` (45): a run is stopped after this time.
+- `max_minutes` (0): a time limit per run, 0 for none.
+
+A run goes on step after step. A watchdog checks usage every 5 minutes and
+stops the run when the account reaches its allowance so far or a limit, when
+the run window ends, or at the account's weekly reset. No run starts in the
+last 15 minutes before a weekly reset.
 
 Projects with a higher priority and fewer runs today go first. The account
 with the soonest weekly reset goes first, unless the project is pinned to one
 account.
 
 The budget screen (`b`) shows each account's week, ordered from its weekly
-reset, with the cap and the actual spend per day. `-` and `+` change a day's
-cap on all machines.
+reset, with the allowance per day, the sum so far (`Σ`) and the actual spend
+per day. `-` and `+` change a weekday's allowance on all machines.
 
-![The budget screen: daily caps and spend for two accounts](docs/img/budget.png)
+![The budget screen: daily allowances and spend for two accounts](docs/img/budget.png)
 
 The accounts screen (`c`) lists the cswap accounts on every machine. There you
 set aliases, enable or disable an account, add one (it runs
@@ -225,10 +235,10 @@ The settings you are most likely to change:
 timezone = "Europe/Berlin"        # default: this machine's zone
 start_time = "17:00"              # autorun window, may cross midnight
 end_time = "07:00"
-daily_cap_pct = 8.0               # % of the weekly quota per account and day
+daily_cap_pct = 8.0               # % of the weekly quota per account and day, adds up over the week
 inbox = ["~/inbox"]               # folders for one-off questions
 
-[caps."alice@example.com"]        # caps per account and weekday
+[caps."alice@example.com"]        # allowance per account and weekday
 Sat = 12.0
 
 # hosts.toml (the machine that runs the hub)

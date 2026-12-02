@@ -344,16 +344,31 @@ jump. Keep the one-shot popup above for hc-tui.
 ## Autorun
 
 Every tick samples usage. Inside the run window (default 17:00 to 07:00), each
-tick starts at most one run. A run does the next unchecked `- [ ]` item of the
-project's roadmap. When a project needs a decision from you, the session writes
-the reason to `<project>/.perchd/BLOCKED`.
+tick starts at most one run. A run finds the project's plan (CLAUDE.md,
+AGENTS.md, AUTORUN.md, a roadmap or plan file, open issues, OpenSpec changes)
+and works through it step by step, with a local commit per step. When a project
+needs a decision from you, the session writes the reason to
+`<project>/.perchd/BLOCKED`. A project whose roadmap checkboxes are all ticked
+is "done" and is not started.
+
+During a run, a watchdog samples usage every 5 minutes and stops the run
+(SIGTERM to its process group, SIGKILL 30 s later) for one of these reasons,
+recorded as `stopped` in the run record:
+
+- `cap`: the account's 7-day % reached its allowance so far;
+- `5h limit` or `7d limit`: above `max_5h_pct` or `max_7d_pct`;
+- `window end`: the run window closed (not for `perchd run-now`);
+- `weekly reset`: the account's weekly reset passed.
+
+`stopped` is null when the run ended by itself. With `max_minutes` above 0,
+`timeout` also ends a run after that many minutes (default 0: no time limit).
 
 Config: `~/.config/perchd/config.toml` (see [Configuration](#configuration)). State
 and logs: `~/.local/state/perchd/`. Set `PERCHD_HOME` to move both, for tests
 (`AUTORUN_HOME` still works in this version).
 
 All days and clock times use one time zone, config `timezone` (default: the
-machine's own zone): the run window, "today", the daily caps and the budget
+machine's own zone): the run window, "today", the daily allowances and the budget
 days. Set the same `timezone` on every host, so that a server in UTC keeps the
 same days as the laptop.
 Times in the status JSON are ISO times with their offset.
@@ -374,8 +389,16 @@ reason "account X not on this machine". Caps and pins that an older version
 saved by number are rewritten to emails at the next run (with that machine's
 numbering). Commands accept an email or a local cswap number.
 
-- `daily_cap_pct` is the default cap per account and day, in % of that account's
-  weekly quota.
+- `daily_cap_pct` is the default allowance per account and day, in % of that
+  account's weekly quota. The allowances add up over the account's weekly
+  window, from the day after its last weekly reset up to today: with 8% per day,
+  day 5 allows 40%. A run starts only while the account's 7-day usage (all
+  usage, also your own sessions) is below this sum. Unused days carry forward
+  within the week, never across the weekly reset. Without a known reset time,
+  today's allowance alone counts.
+- No run starts in the last 15 minutes before an account's weekly reset.
+- `perchd status --json` shows per account `cap` (today's allowance), `allowed`
+  (the sum so far) and `spend_today`; the budget has a cumulative `allowed` per day.
 - To set a cap for one account on one weekday:
   `perchd set cap you@example.com Sat 12`. To remove it: `perchd set cap you@example.com Sat default`.
 - Every machine reads the same account-wide usage from cswap. Therefore set caps
@@ -390,7 +413,7 @@ To add an account, the accounts screen (`+`) or `perchd add-account` runs
 terminal; on a server this goes through `ssh -t`.
 
 Do not use `cswap add-token` with a `claude setup-token` token. These tokens only
-have the inference scope, so cswap cannot read their usage %, and the daily cap
+have the inference scope, so cswap cannot read their usage %, and the allowance
 cannot work.
 
 `C` copies the accounts with `cswap export -` piped to `cswap import -` on the
@@ -440,12 +463,13 @@ values shown are the defaults unless marked "example".
 # paused = false                                # true: no unattended runs on this machine
 
 # Usage limits of each subscription account, in % of its weekly (7-day) limit.
-# daily_cap_pct = 8.0                           # per account and day
-# max_5h_pct = 80.0                             # skip while the 5-hour window is above this
-# max_7d_pct = 95.0                             # skip while the 7-day window is above this
-# max_minutes = 45                              # one run is stopped after this
+# daily_cap_pct = 8.0                           # allowance per account and day; unused days carry
+#                                               # forward within the week (day 5: 5 x 8 = 40% allowed)
+# max_5h_pct = 80.0                             # skip or stop while the 5-hour window is above this
+# max_7d_pct = 95.0                             # skip or stop while the 7-day window is above this
+# max_minutes = 0                               # time limit of one run; 0 = none (the watchdog stops it)
 
-# Per-account, per-day caps (account = email as cswap shows it).
+# Per-account, per-weekday allowances (account = email as cswap shows it).
 # [caps."alice@example.com"]                    # example
 # Mon = 10.0
 # Sat = 4.0
@@ -458,13 +482,16 @@ values shown are the defaults unless marked "example".
 # inbox = []
 # inbox = ["~/assistant"]                       # example
 
-# Prompt of an unattended run; {roadmap} is the project's roadmap file.
+# Prompt of an unattended run. The default tells it to find the project's plan
+# (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap, issues, OpenSpec), work through it
+# step by step with a local commit per step, never push, and write the reason to
+# .perchd/BLOCKED when it needs a decision. {roadmap}, if present, becomes the roadmap file.
 # prompt = "Read {roadmap} and do the next unchecked item. ... write the reason to .perchd/BLOCKED and stop."
 
 # A project marked for autorun (the hub's `m` key or `perchd add` writes these).
 # [projects.myproject]                          # example
 # path = "/home/user/projects/myproject"
-# roadmap = "ROADMAP.md"
+# roadmap = "ROADMAP.md"                        # optional; its checkboxes show progress
 # priority = 50                                 # higher runs first
 # account = "auto"                              # or an email: always this account
 # enabled = true

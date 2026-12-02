@@ -19,7 +19,7 @@ from perchd.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TR
 
 
 class BudgetPanel(Widget, can_focus=True):
-    """Seven daily caps of one account, ordered from its weekly reset."""
+    """Seven daily allowances of one account, ordered from its weekly reset; unused ones carry forward."""
 
     BINDINGS = [Binding("up,k", "move(-1)", "up", show=False), Binding("down,j", "move(1)", "down", show=False),
                 Binding("minus", "adjust(-1)", "-1%", key_display="-"),
@@ -40,17 +40,23 @@ class BudgetPanel(Widget, can_focus=True):
     def action_adjust(self, d):
         day = self.b["days"][self.row]
         if day["past"] and not day["today"]:
-            return self.app.notify("past day: cap no longer matters", severity="warning")
+            return self.app.notify("past day: its allowance is already counted", severity="warning")
         new = max(0.0, day["cap"] + d)
         for x in self.b["days"]:  # caps are per weekday, so the same weekday follows
             if x["weekday"] == day["weekday"]:
                 x["cap"] = new
+        cum = 0.0
+        for x in self.b["days"]:
+            cum += x["cap"]
+            x["allowed"] = round(cum, 2)
+            if x["today"]:
+                self.b["allowed"] = x["allowed"]
         self.b["cap_sum"] = sum(x["cap"] for x in self.b["days"])
         self.app.set_cap(self.b["email"], day["weekday"], new)
         self.refresh()
 
     def render(self):
-        b, w = self.b, max(6, self.content_size.width - 34)
+        b, w = self.b, max(6, self.content_size.width - 44)
         scale = max(20.0, max(d["cap"] for d in b["days"]))
         t = Text()
         for i, d in enumerate(b["days"]):
@@ -58,6 +64,8 @@ class BudgetPanel(Widget, can_focus=True):
             line = Text("▎", BLUE) if sel else Text("›" if i == self.row else " ", DIM)
             line.append(f"Day {d['day']}  {d['weekday']}  ", f"bold {FG}" if d["today"] else FG)
             line.append_text(bar(d["cap"], scale, w, color=MAGENTA)).append(f" {d['cap']:>4g}%  ", FG)
+            if "allowed" in d:
+                line.append(f"Σ {d['allowed']:>4g}%  ", DIM)
             if d["spent"] is None:
                 line.append("no data" if d.get("past") else "plan", DIM)
             else:
@@ -69,10 +77,12 @@ class BudgetPanel(Widget, can_focus=True):
                 line.stylize(f"on {SELECTION}")
             t.append_text(line.append("\n"))
         over = b["cap_sum"] > 100
-        t.append("\ncaps sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", RED if over else GREEN)
+        t.append("\nallowances sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", RED if over else GREEN)
         if over:
             t.append("  OVER: the week runs out first", f"bold {RED}")
-        t.append("\nweek used ", DIM).append(f"{b['week_used']}%  ", FG)
+        t.append("\nused ", DIM).append(f"{b['week_used']}%", FG)
+        if b.get("allowed") is not None:
+            t.append(" of ", DIM).append(f"{b['allowed']:g}%", FG).append(" allowed so far", DIM)
         if b.get("reset"):
             r = datetime.fromisoformat(b["reset"]).astimezone(core.zone())
             t.append(f"   resets {r:%a %H:%M} (in {ago(b['reset'])})", DIM)
@@ -80,13 +90,13 @@ class BudgetPanel(Widget, can_focus=True):
 
 
 class BudgetScreen(Screen):
-    """Daily caps per account and weekday; changes go to all hosts."""
+    """Allowances per account and weekday; changes go to all hosts."""
 
     BINDINGS = [Binding("h,left", "app.pop_screen", "back")]
-    KEYS = [("h ⌫", "back"), ("j k", "day"), ("- +", "cap -1/+1 %"), ("tab", "next account")]
+    KEYS = [("h ⌫", "back"), ("j k", "day"), ("- +", "allowance -1/+1 %"), ("tab", "next account")]
 
     def compose(self) -> ComposeResult:
-        yield Static(crumb("projects", "budget", right="daily caps in % of the weekly quota; applied on all hosts"),
+        yield Static(crumb("projects", "budget", right="daily allowance in % of the weekly quota, unused carries forward; all hosts"),
                      classes="top")
         with Horizontal(id="budgets"):
             seen = set()  # each account once, by email, from the first host that has it

@@ -1,6 +1,6 @@
 ---
 name: perchd
-description: Use perchd to see and act on Claude Code projects and sessions across several machines. Use it for an overview of project folders and their live or past sessions on every machine, to find, resume or move a session (also to another machine), to check subscription usage, daily caps and cswap accounts, to schedule unattended "autorun" runs of a project, and to set up perchd on a new machine.
+description: Use perchd to see and act on Claude Code projects and sessions across several machines. Use it for an overview of project folders and their live or past sessions on every machine, to find, resume or move a session (also to another machine), to check subscription usage, autorun allowances and cswap accounts, to schedule unattended "autorun" runs of a project, and to set up perchd on a new machine.
 ---
 
 # perchd
@@ -8,8 +8,9 @@ description: Use perchd to see and act on Claude Code projects and sessions acro
 perchd lists the project folders on every machine (the laptop and servers
 reached over ssh), their live and past Claude Code sessions, and the usage of
 each subscription account. Its "autorun" feature runs unattended Claude Code
-sessions on marked projects from a systemd timer, under a daily cap per
-account. Accounts are managed with cswap (claude-swap); terminals with hc (the
+sessions on marked projects from a systemd timer, under a weekly allowance
+per account that grows by a daily amount (`daily_cap_pct`, unused days carry
+forward within the week). Accounts are managed with cswap (claude-swap); terminals with hc (the
 herdr-core CLI). The person uses the hub (`perchd`); agents use the CLI.
 
 Run a command on another machine with `ssh HOST ~/.local/bin/perchd ARGS`.
@@ -41,7 +42,7 @@ the scheduler's next decision.
 {"host": "server1", "now": "2026-12-02T09:15:00+01:00", "timer": true,
  "config": {"start_time": "17:00", "end_time": "07:00", "daily_cap_pct": 8.0, "timezone": "Europe/Berlin"},
  "window": {"inside": false, "opens_in_min": 465},
- "accounts": [{"number": "1", "email": "alice@example.com", "h5": 12, "d7": 24, "spend_today": 0.5, "cap": 8.0,
+ "accounts": [{"number": "1", "email": "alice@example.com", "h5": 12, "d7": 24, "spend_today": 0.5, "cap": 8.0, "allowed": 40.0,
                "eligible": false, "reason": "outside the run window"}],
  "projects": [{"name": "myproject", "path": "/home/user/projects/myproject", "state": "ready",
                "priority": 50, "account": "auto", "marked": true, "blocked": null, "done": 3, "total": 9}],
@@ -121,15 +122,18 @@ Autorun (scheduling of marked projects), on the project's machine:
 | `perchd add NAME PATH [--roadmap ROADMAP.md] [--priority 50] [--account auto\|EMAIL] [--autorun on\|off]` | mark a folder for autorun |
 | `perchd set project NAME KEY VALUE` | change one project setting (VALUE is TOML: `60`, `true`, `"auto"`) |
 | `perchd set KEY VALUE` | change a machine setting, e.g. `set paused true` |
-| `perchd set cap EMAIL DAY PCT\|default` | cap of one account on one weekday (Mon..Sun) |
+| `perchd set cap EMAIL DAY PCT\|default` | allowance of one account on one weekday (Mon..Sun) |
 | `perchd remove NAME` | forget a marked project |
 | `perchd unblock NAME` | delete the project's `.perchd/BLOCKED` |
-| `perchd run-now NAME` | start one run now (ignores the window, not the cap) |
+| `perchd run-now NAME` | start one run now (ignores the window, not the allowance) |
 | `perchd log NAME` | output of the last run |
 | `perchd tick [--dry-run]` | what the timer runs; `--dry-run` prints the decision only |
 
-A run reads the project's roadmap, does the next unchecked item, commits
-locally and never pushes. When it needs a decision it writes the reason to
+A run finds the project's plan (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap,
+issues, OpenSpec), works through it step by step, commits locally and never
+pushes. A watchdog stops it when the account's 7-day % reaches `allowed`, at a
+5h/7d limit, at the window end (not for run-now) or at the weekly reset; the
+run record's `stopped` gives the reason. When it needs a decision it writes the reason to
 `.perchd/BLOCKED` and the project waits until unblocked.
 
 Other commands: `perchd version`, `perchd config --example` (commented example

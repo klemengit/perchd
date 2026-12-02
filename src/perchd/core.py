@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 import tomllib
@@ -26,7 +27,7 @@ import tomli_w
 
 DEFAULTS = {
     "start_time": "17:00", "end_time": "07:00", "daily_cap_pct": 8.0,
-    "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 45, "paused": False,
+    "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 0, "paused": False,
     "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "",
     "inbox": [],
 }
@@ -38,14 +39,17 @@ PROJECT_DEFAULTS = {
 }
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 DEFAULT_PROMPT = (
-    "You are running unattended. Read AUTORUN.md if it exists, then the roadmap "
-    "file {roadmap}. Do the next unchecked item only. When it is done and checks "
-    "pass, tick it in the roadmap and commit locally with a short message. Never "
-    "git push. If you are blocked or need a decision from the user, write the "
-    "reason to .perchd/BLOCKED and stop."
+    "You are running unattended. Continue this project: find its plan the way the "
+    "project keeps it (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap or plan file, open "
+    "issues, OpenSpec changes). Do the next step, run the project's checks, and commit "
+    "locally with a short message. Then go on to the following step, and keep going "
+    "until the plan is done. Never git push. If you need a decision from the user, "
+    "write the reason to .perchd/BLOCKED and stop."
 )
 BLOCKED_FILES = (".perchd/BLOCKED", ".autorun/BLOCKED")
 CACHE_S = 60
+WATCH_S = 300  # the watchdog checks usage this often during a run
+RESET_MARGIN_S = 900  # no run starts this close to an account's weekly reset
 BOX = re.compile(r"^\s*[-*] \[([ xX])\]", re.M)
 
 
@@ -371,7 +375,7 @@ def window(cfg, now):
 
 
 def cap_for(cfg, email, day):
-    """Daily cap (% of the weekly quota) of account `email` on date `day`."""
+    """Allowance (% of the weekly quota) of account `email` for date `day`."""
     return float(cfg.get("caps", {}).get(email, {}).get(DAYS[day.weekday()], cfg["daily_cap_pct"]))
 
 
@@ -382,53 +386,71 @@ def week_start(a):
     return (datetime.fromisoformat(a["d7_reset"]) - timedelta(days=7)).astimezone(zone()).date()
 
 
-def account_info(cfg, accs, samples, today=None):
-    """Annotate accounts with today's spend and cap, eligibility and the reason when not."""
-    today = today or now().date()
+def allowed_so_far(cfg, email, a, today):
+    """Sum of the allowances from the account's week start up to and including `today` (max 7 days).
+
+    Without a known week start, today's allowance alone.
+    """
+    ws = week_start(a)
+    if ws is None or today < ws:
+        return cap_for(cfg, email, today)
+    n = min((today - ws).days + 1, 7)
+    return round(sum(cap_for(cfg, email, ws + timedelta(days=i)) for i in range(n)), 2)
+
+
+def account_info(cfg, accs, samples, today=None, at=None):
+    """Annotate accounts with today's spend, allowance so far, eligibility and the reason when not."""
+    at = at or now()
+    today = today or at.date()
     out = []
     for n, a in sorted(accs.items(), key=lambda x: int(x[1].get("number", 0))):
         sp, why, cap, ws = spend_today(n, samples), None, cap_for(cfg, n, today), week_start(a)
+        allowed = allowed_so_far(cfg, n, a, today)
         if a.get("disabled"):
             why = "disabled in cswap"
         elif a["d7"] is None:
             why = "no usage data"
-        elif sp >= cap:
-            why = "daily cap reached"
+        elif a["d7"] >= allowed:
+            why = "weekly allowance so far reached"
         elif (a["h5"] or 0) >= cfg["max_5h_pct"]:
             why = "5h limit"
         elif a["d7"] >= cfg["max_7d_pct"]:
             why = "7d limit"
-        out.append({**a, "email": n, "spend_today": sp, "cap": cap, "weekday": DAYS[today.weekday()],
-                    "day_index": (today - ws).days + 1 if ws else None,
+        elif a.get("d7_reset") and 0 <= _ts(a["d7_reset"]) - at.timestamp() < RESET_MARGIN_S:
+            why = "weekly reset soon"
+        out.append({**a, "email": n, "spend_today": sp, "cap": cap, "allowed": allowed,
+                    "weekday": DAYS[today.weekday()], "day_index": (today - ws).days + 1 if ws else None,
                     "eligible": why is None, "reason": why})
     return out
 
 
 def budget(cfg, accs, today):
-    """Per account: the 7 days of the current weekly window with cap and actual spend."""
+    """Per account: the 7 days of the current weekly window with allowance (per day and
+    cumulative) and actual spend; `allowed` is the allowance so far, `week_used` the 7-day %."""
     out = []
     for n, a in sorted(accs.items(), key=lambda x: int(x[1].get("number", 0))):
         ws = week_start(a)
         if ws is None:
             continue
         by_day = samples_since(ws.isoformat())
-        days = []
+        days, cum = [], 0.0
         for i in range(7):
             d = ws + timedelta(days=i)
+            cum += cap_for(cfg, n, d)
             days.append({"day": i + 1, "date": d.isoformat(), "weekday": DAYS[d.weekday()],
-                         "cap": cap_for(cfg, n, d), "today": d == today,
+                         "cap": cap_for(cfg, n, d), "allowed": round(cum, 2), "today": d == today,
                          "past": d <= today, "spent": spend_today(n, by_day[d.isoformat()])
                          if d <= today and d.isoformat() in by_day else None})
         out.append({"number": a.get("number"), "email": n, "alias": a.get("alias", ""), "days": days,
                     "cap_sum": round(sum(d["cap"] for d in days), 2), "week_used": a["d7"],
-                    "reset": a["d7_reset"]})
+                    "allowed": allowed_so_far(cfg, n, a, today), "reset": a["d7_reset"]})
     return out
 
 
 def pick_account(infos):
     """Soonest weekly reset first (use it or lose it), then most headroom."""
     ok = [a for a in infos if a["eligible"]]
-    ok.sort(key=lambda a: (_ts(a["d7_reset"]), a["spend_today"] - a["cap"]))
+    ok.sort(key=lambda a: (_ts(a["d7_reset"]), a["d7"] - a["allowed"]))
     return ok[0] if ok else None
 
 
@@ -470,9 +492,9 @@ def decide(cfg, accs, now, only=None, ignore_window=False):
     inside, wait = window(cfg, now)
     if not inside and not ignore_window:
         return None, None, f"outside window, starts {cfg['start_time']} (in {wait // 60}h {wait % 60}m)"
-    elig = [a for a in account_info(cfg, accs, today_samples(now), now.date()) if a["eligible"]]
+    elig = [a for a in account_info(cfg, accs, today_samples(now), now.date(), now) if a["eligible"]]
     if not elig:
-        return None, None, "no eligible account (cap or limits reached)"
+        return None, None, "no eligible account (allowance or limits reached)"
     if only:
         p = cfg["projects"].get(only)
         st = project_state(p) if p else "unknown"
@@ -507,8 +529,52 @@ def _parse_result(text):
     return {}
 
 
-def run_project(cfg, acc, name):
-    """Run one session for `name` as account `acc` under the lock; record it."""
+def stop_reason(cfg, email, acc, a, manual=False):
+    """Why a running session of account `email` must stop now, or None.
+
+    `acc` is the account as it was at the start, `a` its fresh sample. A manual
+    run (run-now) ignores the run window but not the allowance or the reset.
+    """
+    if not a or a.get("d7") is None:
+        return None
+    t, reset0 = now(cfg), _ts(acc.get("d7_reset"))
+    if reset0 and (t.timestamp() >= reset0 or _ts(a.get("d7_reset")) - reset0 > 3600):
+        return "weekly reset"
+    if a["d7"] >= allowed_so_far(cfg, email, a, t.date()):
+        return "cap"
+    if (a["h5"] or 0) >= cfg["max_5h_pct"]:
+        return "5h limit"
+    if a["d7"] >= cfg["max_7d_pct"]:
+        return "7d limit"
+    if not manual and not window(cfg, t)[0]:
+        return "window end"
+    return None
+
+
+def _kill(proc, grace=30):
+    """SIGTERM the run's process group, then SIGKILL what is left after `grace` seconds."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            proc.poll()  # reap the leader so an empty group reads as gone
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return proc.wait()
+            time.sleep(0.2)
+    return proc.wait()
+
+
+def run_project(cfg, acc, name, manual=False):
+    """Run one session for `name` as account `acc` under the lock; record it.
+
+    Every WATCH_S seconds a watchdog samples usage and stops the run (`stopped`
+    in the record) when `stop_reason` gives a reason.
+    """
     p, num, email = cfg["projects"][name], acc["number"], acc["email"]  # the cswap number only for `cswap run`
     lockf = open(state("run.lock"), "a")
     try:
@@ -527,13 +593,24 @@ def run_project(cfg, acc, name):
         (shim / "claude").unlink(missing_ok=True)
         (shim / "claude").symlink_to(Path(shutil.which(cfg["claude_cmd"]) or cfg["claude_cmd"]).resolve())
         env["PATH"] = f"{shim}:{env['PATH']}"
-    prompt = (p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).format(roadmap=p["roadmap"])
-    cmd = ["nice", "-n", "10", "timeout", f"{cfg['max_minutes']}m", cfg["cswap_cmd"], "run",
+    prompt = (p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).replace("{roadmap}", p["roadmap"])
+    limit = ["timeout", f"{cfg['max_minutes']}m"] if float(cfg["max_minutes"] or 0) > 0 else []
+    cmd = ["nice", "-n", "10", *limit, cfg["cswap_cmd"], "run",
            num, "--", "-p", prompt, "--output-format", "json", *p["claude_args"]]
     log = state("logs", name, start.strftime("%Y%m%dT%H%M%S") + ".json")
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out, open(log.with_suffix(".err"), "w") as err:
-        code = subprocess.run(cmd, cwd=p["path"], env=env, stdout=out, stderr=err).returncode
+        proc = subprocess.Popen(cmd, cwd=p["path"], env=env, stdout=out, stderr=err, start_new_session=True)
+        stopped = None
+        while True:
+            try:
+                code = proc.wait(timeout=WATCH_S)
+                break
+            except subprocess.TimeoutExpired:
+                stopped = stop_reason(cfg, email, acc, sample(cfg, force=True).get(email), manual)
+                if stopped:
+                    code = _kill(proc)
+                    break
     after = sample(cfg, force=True).get(email, {})
     res = _parse_result(log.read_text())
     rec = {"project": name, "account": email, "account_number": num, "start": start.isoformat(timespec="seconds"),
@@ -541,7 +618,7 @@ def run_project(cfg, acc, name):
            "d7_before": acc["d7"], "d7_after": after.get("d7"), "h5_before": acc["h5"],
            "h5_after": after.get("h5"), "summary": str(res.get("result", ""))[:300],
            "cost": res.get("total_cost_usd", res.get("cost_usd")), "log": str(log),
-           "session_id": res.get("session_id"),
+           "session_id": res.get("session_id"), "stopped": stopped,
            "blocked": blocked(p)}
     append(state("runs.jsonl"), rec)
     state("running.json").unlink(missing_ok=True)
@@ -558,7 +635,7 @@ def tick(dry_run=False, only=None, ignore_window=False):
     acc, proj, why = decide(cfg, accs, now(cfg), only, ignore_window)
     print(("[dry-run] " if dry_run else "") + why)
     if proj and not dry_run:
-        rec = run_project(cfg, acc, proj)
+        rec = run_project(cfg, acc, proj, manual=ignore_window)
         print(json.dumps(rec, indent=1) if rec else "")
 
 
@@ -594,7 +671,7 @@ def status(host=None):
     return {"host": host or cfg.get("host_name") or "local", "now": t.isoformat(timespec="seconds"), "timer": timer.exists(),
             "config": {k: v for k, v in cfg.items() if k != "projects"},
             "window": {"inside": window(cfg, t)[0], "opens_in_min": window(cfg, t)[1]},
-            "accounts": account_info(cfg, accs, samples, t.date()), "projects": projects,
+            "accounts": account_info(cfg, accs, samples, t.date(), t), "projects": projects,
             "budget": budget(cfg, accs, t.date()),
             "running": run, "decision": {"project": proj, "reason": why},
             "samples": [{"ts": s["ts"], **{n: a["d7"] for n, a in s["acc"].items()}} for s in samples]}

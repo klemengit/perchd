@@ -16,12 +16,13 @@ CONFIG = '''\
 # paused = false                                # true: no unattended runs on this machine
 
 # Usage limits of each subscription account, in % of its weekly (7-day) limit.
-# daily_cap_pct = 8.0                           # per account and day
-# max_5h_pct = 80.0                             # skip while the 5-hour window is above this
-# max_7d_pct = 95.0                             # skip while the 7-day window is above this
-# max_minutes = 45                              # one run is stopped after this
+# daily_cap_pct = 8.0                           # allowance per account and day; unused days carry
+#                                               # forward within the week (day 5: 5 x 8 = 40% allowed)
+# max_5h_pct = 80.0                             # skip or stop while the 5-hour window is above this
+# max_7d_pct = 95.0                             # skip or stop while the 7-day window is above this
+# max_minutes = 0                               # time limit of one run; 0 = none (the watchdog stops it)
 
-# Per-account, per-day caps (account = email as cswap shows it).
+# Per-account, per-weekday allowances (account = email as cswap shows it).
 # [caps."alice@example.com"]                    # example
 # Mon = 10.0
 # Sat = 4.0
@@ -34,13 +35,16 @@ CONFIG = '''\
 # inbox = []
 # inbox = ["~/assistant"]                       # example
 
-# Prompt of an unattended run; {roadmap} is the project's roadmap file.
+# Prompt of an unattended run. The default tells it to find the project's plan
+# (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap, issues, OpenSpec), work through it
+# step by step with a local commit per step, never push, and write the reason to
+# .perchd/BLOCKED when it needs a decision. {roadmap}, if present, becomes the roadmap file.
 # prompt = "Read {roadmap} and do the next unchecked item. ... write the reason to .perchd/BLOCKED and stop."
 
 # A project marked for autorun (the hub's `m` key or `perchd add` writes these).
 # [projects.myproject]                          # example
 # path = "/home/user/projects/myproject"
-# roadmap = "ROADMAP.md"
+# roadmap = "ROADMAP.md"                        # optional; its checkboxes show progress
 # priority = 50                                 # higher runs first
 # account = "auto"                              # or an email: always this account
 # enabled = true

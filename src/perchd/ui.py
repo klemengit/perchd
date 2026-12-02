@@ -247,8 +247,8 @@ class SettingsScreen(ModalScreen):
     """Global settings; saved to every host because the cap is account-wide."""
 
     FIELDS = [("start_time", "Window start"), ("end_time", "Window end"),
-              ("daily_cap_pct", "Default daily cap %"), ("max_5h_pct", "Max 5-hour %"),
-              ("max_7d_pct", "Max 7-day %"), ("max_minutes", "Max minutes per run")]
+              ("daily_cap_pct", "Daily allowance %"), ("max_5h_pct", "Max 5-hour %"),
+              ("max_7d_pct", "Max 7-day %"), ("max_minutes", "Max minutes per run (0 = none)")]
     BINDINGS = [Binding("escape", "dismiss(None)", "cancel")]
 
     def __init__(self, cfg):

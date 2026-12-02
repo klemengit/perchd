@@ -118,16 +118,17 @@ class Overview(Static):
             t.append(f" {name:<22} ", f"bold {FG}")
             t.append("7d ", DIM).append_text(bar(a["d7"], 100, bw, a.get("expected"))).append(f" {a['d7'] or 0:>3.0f}%  ", FG)
             t.append("5h ", DIM).append_text(bar(a["h5"], 100, bw)).append(f" {a['h5'] or 0:>3.0f}%  ", FG)
-            t.append("today ", DIM).append_text(bar(a["spend_today"], a["cap"], bw))
-            t.append(f" {a['spend_today']:.1f}/{a['cap']:g}%", FG)
+            allowed, used = a.get("allowed", a["cap"]), a["d7"] or 0
+            t.append("so far ", DIM).append_text(bar(used, allowed, bw))
+            t.append(f" {used:.1f}/{allowed:g}%", FG)
             if a.get("day_index") and w >= 110:
                 t.append(f" d{a['day_index']} {a.get('weekday', '')}", DIM)
             t.append("  ")
             if a["eligible"]:
-                near = a["cap"] and a["spend_today"] >= 0.8 * a["cap"]
-                t.append("near cap" if near else "ok", AMBER if near else TEAL)
-            elif "cap" in (a["reason"] or ""):
-                t.append("at cap", RED)
+                near = a["cap"] and allowed - used < 0.2 * a["cap"]
+                t.append("near allowance" if near else "ok", AMBER if near else TEAL)
+            elif "allowance" in (a["reason"] or ""):
+                t.append("at allowance", RED)
             else:
                 t.append(a["reason"] or "not eligible", AMBER)
             t.append("\n")
@@ -2157,12 +2158,13 @@ class AutorunApp(App):
 
     # ------------------------------------------------------------ global actions
     def set_cap(self, email, weekday, value):
-        """Optimistically set one daily cap of an account (by email) on all hosts (debounced)."""
+        """Optimistically set one weekday allowance of an account (by email) on all hosts (debounced)."""
         for h in self.online():
             st = self.data[h]["status"]
             st["config"].setdefault("caps", {}).setdefault(email, {})[weekday] = value
             for a in st["accounts"]:
                 if a["email"] == email and a.get("weekday") == weekday:
+                    a["allowed"] = round(a.get("allowed", a["cap"]) + value - a["cap"], 2)
                     a["cap"] = value
             self.debounce(("cap", h, email, weekday), 0.6,
                           lambda h=h: self.send(h, "set", "cap", email, weekday, str(value)))
