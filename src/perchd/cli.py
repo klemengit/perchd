@@ -224,8 +224,9 @@ def migrate_units():
 
 def main():
     """Parse arguments and dispatch."""
-    ap = argparse.ArgumentParser(prog="perchd")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = argparse.ArgumentParser(prog="perchd", description="Without a command: open the hub (same as `perchd tui`).")
+    ap.add_argument("--popup", action="store_true", help="with no command: open the hub as an hc-tui popup")
+    sub = ap.add_subparsers(dest="cmd")
     t = sub.add_parser("tick")
     t.add_argument("--dry-run", action="store_true")
     t.add_argument("--project", help=argparse.SUPPRESS)
@@ -287,6 +288,8 @@ def main():
     sub.add_parser("tui").add_argument("--popup", action="store_true",
                                        help="for an hc-tui popup key: Esc/q close, Enter closes after acting")
     args = ap.parse_args()
+    if args.cmd is None:
+        args.cmd = "tui"
     moved = core.migrate_home()
     for m in moved:  # stderr: stdout of --json commands stays clean
         print(f"perchd: moved {m}", file=sys.stderr)

@@ -52,7 +52,7 @@ CONFIG = '''\
 '''
 
 HOSTS = '''\
-# ~/.config/perchd/hosts.toml: the hub's own settings (only on the machine that runs `perchd tui`).
+# ~/.config/perchd/hosts.toml: the hub's own settings (only on the machine that runs the hub).
 
 # Machines the hub reads, in this order (keys 1-9). "local" is this machine;
 # other names are ssh host names and must match the hc machine names.

@@ -10,7 +10,7 @@ reached over ssh), their live and past Claude Code sessions, and the usage of
 each subscription account. Its "autorun" feature runs unattended Claude Code
 sessions on marked projects from a systemd timer, under a daily cap per
 account. Accounts are managed with cswap (claude-swap); terminals with hc (the
-herdr-core CLI). The person uses the hub (`perchd tui`); agents use the CLI.
+herdr-core CLI). The person uses the hub (`perchd`); agents use the CLI.
 
 Run a command on another machine with `ssh HOST ~/.local/bin/perchd ARGS`.
 Every command below works the same there.
@@ -135,7 +135,7 @@ locally and never pushes. When it needs a decision it writes the reason to
 Other commands: `perchd version`, `perchd config --example` (commented example
 configuration), `perchd migrate` (moves an old autorun setup), `perchd skill
 install [--path DIR]`, `perchd cswap list --json`, `perchd add-account`
-(interactive login), `perchd tui [--popup]` (the hub, for people).
+(interactive login), `perchd [--popup]` (the hub, for people).
 
 ## Set up a new machine
 
