@@ -385,7 +385,7 @@ def sync_repo(path):
     code, _, err = _git(path, "merge", "--ff-only", "@{u}", timeout=60)
     if code:
         return False, "needs sync: " + (err.splitlines() or ["merge failed"])[0]
-    return True, f"pulled {behind} commits"
+    return True, f"pulled {behind} commit{'s' if behind != 1 else ''}"
 
 
 def needs_sync():
