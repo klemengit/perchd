@@ -472,7 +472,7 @@ class HomeScreen(InboxRows, Screen):
     def columns(self, width):
         """(key, title, width) with the name and path columns taking the spare room."""
         fixed = [("machine", "machine", 8), ("live", "live", 30), ("seen", "seen", 7), ("today", "today", 6),
-                 ("prio", "priority", 11), ("autorun", "autorun", 12)]
+                 ("prio", "prio", 4), ("autorun", "autorun", 12)]
         spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
         name = max(12, min(24, spare // 2))
         return [("name", "project", name), ("path", "path", max(10, spare - name))] + fixed
@@ -558,8 +558,7 @@ class HomeScreen(InboxRows, Screen):
                      self.live_cell(sp["agents"], run, past_end(app, h, run)) if live else Text(gone, DIM),
                      Text("now" if live else ago(sp.get("seen")), DIM),
                      Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
-                     (bar(p["priority"], 100, 6, color=MAGENTA).append(f" {p['priority']:>3}", FG)
-                      if p and p["enabled"] else Text("")),
+                     Text(f"{p['priority']:>3}", FG) if p and p["enabled"] else Text(""),
                      state_text(st) if st else Text("")]
             t.add_row(*cells)
             self.rows.append(sp["key"])
