@@ -472,7 +472,7 @@ class HomeScreen(InboxRows, Screen):
     def columns(self, width):
         """(key, title, width) with the name and path columns taking the spare room."""
         fixed = [("machine", "machine", 8), ("live", "live", 30), ("seen", "seen", 7), ("today", "today", 6),
-                 ("prio", "priority", 11), ("autorun", "autorun", 10)]
+                 ("prio", "priority", 11), ("autorun", "autorun", 12)]
         spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
         name = max(12, min(24, spare // 2))
         return [("name", "project", name), ("path", "path", max(10, spare - name))] + fixed
