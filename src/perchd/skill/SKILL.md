@@ -128,7 +128,7 @@ Autorun (scheduling of marked projects), on the project's machine:
 | `perchd set cap EMAIL DAY PCT\|default` | allowance of one account on Day 1..7 of its week (from its weekly reset) |
 | `perchd set allowance_curve '[5,5,5,5,5,25,50]'` | allowance per day of the week for all accounts |
 | `perchd remove NAME` | forget a marked project |
-| `perchd unblock NAME` | delete the project's `.perchd/BLOCKED` |
+| `perchd unblock NAME` | delete the project's `.perchd/BLOCKED` and its "needs sync" mark |
 | `perchd run-now NAME` | start one run now (ignores the window, not the allowance) |
 | `perchd log NAME` | output of the last run |
 | `perchd tick [--dry-run]` | what the timer runs; `--dry-run` prints the decision only |
@@ -140,6 +140,11 @@ pushes. A watchdog stops it when the account's 7-day % reaches `allowed`, at a
 run record's `stopped` gives the reason (`manual` says if it was run-now).
 `status --json` shows `running.limits` and the commits of a running run. When it needs a decision it writes the reason to
 `.perchd/BLOCKED` and the project waits until unblocked.
+Before a run perchd fetches and fast-forwards the git copy. With uncommitted
+changes, or local and origin commits both new, the project is not run: state
+"needs sync" (reason in `status --json` as `sync`); sync it by hand, the next
+tick clears the mark. Every prompt ends with a rule to skip work that others
+already took (remote branch, pull request, assignee, recent commits).
 
 Other commands: `perchd version`, `perchd config --example` (commented example
 configuration), `perchd migrate` (moves an old autorun setup), `perchd skill

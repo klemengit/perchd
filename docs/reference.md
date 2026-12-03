@@ -354,6 +354,21 @@ needs a decision from you, the session writes the reason to
 `<project>/.perchd/BLOCKED`. A project whose roadmap checkboxes are all ticked
 is "done" and is not started.
 
+Before a run starts (scheduled or `run-now`) perchd syncs the project's git
+copy, in code. Not a git repo: runs. `git fetch` fails (offline): runs, note
+"not synced: fetch failed". No upstream: runs. Uncommitted changes to tracked
+files: not run, "needs sync: uncommitted changes". Behind only: `git merge
+--ff-only`, note "pulled N commits" (a failed merge: not run). Ahead only:
+runs. Ahead and behind: not run, "needs sync: N ahead, M behind origin". A
+project that is not run gets the state "needs sync" and its reason in
+`needs_sync.json` in the state dir; the same tick tries the next project. Every
+tick checks again, so the mark clears once the copy is in sync (`perchd unblock`
+clears it too). The note is `sync` in the run record and in `running.json`.
+
+Every run prompt, a custom one too, ends with a rule for shared projects: look
+at remote branches, open pull requests, issue assignees and recent commits by
+others, skip what is taken, and write `.perchd/BLOCKED` if nothing is free.
+
 During a run, a watchdog samples usage every 5 minutes and stops the run
 (SIGTERM to its process group, SIGKILL 30 s later) for one of these reasons,
 recorded as `stopped` in the run record:

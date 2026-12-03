@@ -166,6 +166,14 @@ When it needs a decision, it writes the reason to `.perchd/BLOCKED` and stops;
 the hub shows the project as blocked until you clear it with `u`. Set your own
 prompt per project or for all projects in `config.toml`.
 
+Before each run perchd fetches the project's git remote and fast-forwards a
+copy that is only behind. If the copy has uncommitted changes, or has commits
+that origin lacks while origin has new ones, the project is not run. It shows
+as "needs sync" with the reason; sync it yourself and the next tick clears the
+mark. Every prompt, your own included, ends with a short rule: others may work
+on the project too, so skip steps that already have a remote branch, an open
+pull request, an assignee or recent commits by someone else.
+
 A run starts only while an account is under its limits:
 
 - `allowance_curve` (default `[5, 5, 5, 5, 5, 25, 50]`): the allowance per
