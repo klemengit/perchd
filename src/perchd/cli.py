@@ -339,7 +339,8 @@ def main():
         else:
             print(f"{s['host']}: {s['decision']['reason']}")
             for p in s["projects"]:
-                print(f"  {p['name']:20} {p['state']:8} {p['done']}/{p['total']} prio {p['priority']}"
+                print(f"  {p['name']:20} {p['state']:10} {p['done']}/{p['total']} prio {p['priority']}"
+                      + (f"  {p['sync']}" if p.get("sync") else "")
                       + (f"  last run: {core.end_reason(p['last_run'])}" if p.get("last_run") else ""))
     elif args.cmd == "version":
         print(version())
@@ -412,6 +413,7 @@ def main():
         p = core.load_config()["projects"][args.name]
         for f in core.BLOCKED_FILES:
             (Path(p["path"]) / f).unlink(missing_ok=True)
+        core.mark_sync(args.name)
     elif args.cmd == "run-now":
         subprocess.Popen([sys.executable, "-m", "perchd", "tick", "--project", args.name],
                          start_new_session=True, stdin=subprocess.DEVNULL,

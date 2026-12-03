@@ -20,9 +20,9 @@ BLUE, CYAN, MAGENTA, GREEN, TEAL = P["blue"], P["cyan"], P["magenta"], P["green"
 AMBER, ORANGE, RED, TRACK = P["yellow"], P["orange"], P["red"], P["bg_highlight"]
 SELECTION = P["selection"]
 STATE_COLOR = {"running": BLUE, "ready": TEAL, "paused": AMBER, "blocked": RED, "done": GREEN,
-               "offline": DIM, "starting": CYAN, "off": DIM, "archived": DIM}
+               "offline": DIM, "starting": CYAN, "off": DIM, "archived": DIM, "needs sync": AMBER}
 STATE_GLYPH = {"running": "●", "ready": "○", "paused": "‖", "blocked": "✕", "done": "✓", "starting": "●",
-               "offline": "·", "off": "·", "archived": "·"}
+               "offline": "·", "off": "·", "archived": "·", "needs sync": "⇅"}
 LIVE_COLOR = {"waiting": ORANGE, "working": BLUE, "idle": DIM}
 LIVE_GLYPH = {"waiting": "●", "working": "●", "idle": "○"}
 

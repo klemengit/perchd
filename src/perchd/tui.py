@@ -997,6 +997,8 @@ class ProjectScreen(Screen):
             t.append_text(bar(p["priority"], 100, 8, color=MAGENTA)).append(f" {p['priority']}  ", FG)
             t.append_text(state_text(p["state"]))
             d = st.get("decision", {})
+            if p.get("sync"):
+                t.append(" · ", DIM).append(p["sync"], AMBER)
             t.append(" · next: ", DIM).append(d.get("reason", "-") if d.get("project") in (None, p["name"]) else
                                              f"{d.get('project')} first", FG)
         lr = p.get("last_run")
@@ -2189,6 +2191,8 @@ class AutorunApp(App):
             return self.unmarked()
         p["state"] = "starting"
         self.changed()
+        if p.get("sync"):
+            self.notify(f"{p['name']}: {p['sync']}; it is checked again now", severity="warning")
         self.send(h, "run-now", p["name"])
         self.notify(f"autorun: starting {p['name']} on {h}")
         self.set_timer(3, self.action_refresh)
