@@ -43,7 +43,7 @@ from perchd import backend as hc
 from perchd import core, sessions
 from perchd.theme import THEME
 from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
-                        InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
+                        HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
 
 
 HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
@@ -427,6 +427,17 @@ class HomeScreen(InboxRows, Screen):
         return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("S", "edit config"), ("p", "pause all"),
                     ("q", "close")]
 
+    HELP = [("move", [("j k", "move"), ("⏎", "latest session of the folder"), ("l →", "its sessions"),
+                      ("/", "filter (@machine)"), ("0-9", "one machine, 0 = all"), ("esc", "cancel filter")]),
+            ("this row", [("m", "mark or unmark for autorun"), ("x", "forget a closed folder"), ("- +", "priority"),
+                          ("space", "pause"), ("r", "run now"), ("e", "edit"), ("u", "unblock"), ("A", "account"),
+                          ("L", "log of the last run")]),
+            ("inbox row", [("N", "note"), ("P", "promote to project"), ("M", "move to a machine"), ("K", "end idle session"),
+                           (">", "suggest a project")]),
+            ("view", [("i", "inbox"), ("o", "only closed"), ("a", "only autorun"), ("H", "hidden folders")]),
+            ("more", [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("S", "edit config files"),
+                      ("p", "pause all"), ("R", "refresh"), ("q", "close the hub")])]
+
     rows: list = []
     query_text = ""
     show_all = False
@@ -679,6 +690,13 @@ class InboxScreen(InboxRows, Screen):
         *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
     ]
 
+    HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"), ("/", "filter (@machine)"),
+                      ("0-9", "one machine, 0 = all"), ("esc", "cancel filter")]),
+            ("this row", [("N", "note"), ("P", "promote to project"), ("M", "move to a machine"), ("K", "end idle session"),
+                          (">", "suggest a project"), ("x", "forget")]),
+            ("view", [("o", "only closed"), ("H", "hidden sessions")]),
+            ("more", [("R", "refresh"), ("q", "close the hub")])]
+
     rows: list = []
     query_text = ""
     show_all = False
@@ -840,6 +858,13 @@ class ProjectScreen(Screen):
                 k.append(("u", "unblock"))
             k += [("e", "edit"), ("A", "account"), ("L", "last run")]
         return k + [("q", "close")]
+
+    HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"), ("PgUp PgDn", "scroll the preview")]),
+            ("this row", [("n", "new session"), ("K", "end idle session"), ("N", "note"), ("M", "move to a machine"),
+                          ("v", "conversation or screen")]),
+            ("this project", [("m", "mark or unmark for autorun"), ("r", "autorun now"), ("- +", "priority"),
+                              ("space", "pause"), ("u", "unblock"), ("e", "edit"), ("A", "account"), ("L", "last run")]),
+            ("more", [("R", "refresh"), ("q", "close the hub")])]
 
     def __init__(self, key):
         super().__init__()
@@ -1231,7 +1256,8 @@ class AutorunApp(App):
     BINDINGS = [Binding("y", "answer(True)", show=False, priority=True),
                 Binding("n", "answer(False)", show=False, priority=True),
                 Binding("escape", "answer(None)", show=False, priority=True),
-                Binding("q", "close", show=False, priority=True), Binding("backspace", "back", show=False)]
+                Binding("q", "close", show=False, priority=True), Binding("backspace", "back", show=False),
+                Binding("question_mark", "help", show=False)]
     asking = None  # (question, on_yes) while an inline y/n prompt shows in the key bar
     CSS = """
     /* Tokyo Night: palette in theme.py, as $tn-* variables. Explicit backgrounds everywhere,
@@ -1558,13 +1584,20 @@ class AutorunApp(App):
     # ------------------------------------------------------------ keys in every screen
     def check_action(self, action, parameters):
         """q closes the hub from anywhere, except while typing in a text field (there it types a q)."""
-        if action == "close":
-            return not isinstance(self.focused, Input)
+        if action == "close":  # in the help dialog q closes the dialog (its own binding)
+            return not isinstance(self.focused, Input) and not isinstance(self.screen, HelpScreen)
         if action == "answer":
             return self.asking is not None
+        if action == "help":
+            return (self.asking is None and not isinstance(self.focused, Input) and not isinstance(self.screen, ModalScreen)
+                    and hasattr(self.screen, "HELP"))
         if action == "back":
             return len(self.screen_stack) > 2 and not isinstance(self.screen, ModalScreen)
         return True
+
+    def action_help(self):
+        """?: a modal with every key of the current screen."""
+        self.push_screen(HelpScreen(self.screen.HELP))
 
     def action_close(self):
         """q: hide the resident hub, else quit."""

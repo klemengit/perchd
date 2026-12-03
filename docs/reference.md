@@ -183,7 +183,10 @@ form; in a text field it types a q, so press Esc first. Esc only cancels (a
 text field, the filter, a form, a dialog); with nothing to cancel it does
 nothing and does not go back.
 
-The key bar shows only the keys that apply to the selected row: the autorun
+The key bar shows only the actions that apply to the selected row. It leaves out
+the moving and opening keys (j k, Enter, l, h, arrows, PgUp PgDn). `?` opens a
+list of every key of the current screen, grouped; Esc, q or ? closes it.
+The autorun
 keys (- +, space, r, e, u, A, L) appear when the row's folder is marked for
 autorun, u only when the project is blocked, K only on a live idle session,
 N and M only on a session row, H only when something is hidden. A key that

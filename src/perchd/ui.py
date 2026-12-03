@@ -153,12 +153,17 @@ def crumb(*parts, right=""):
     return t
 
 
+# Keys the bar leaves out: moving and opening are known; `?` lists them.
+NAV_KEYS = {"j k", "h", "l", "⏎", "l ⏎", "h ⌫", "esc h", "←", "→", "↑ ↓", "PgUp PgDn"}
+
+
 class KeyBar(Static):
     """Key hints that wrap onto as many lines as the width needs.
 
-    Reads the screen's `KEYS`: a list of (key, label) in display order
-    (navigation first, then actions, rare ones last). An item never splits
-    across lines.
+    Reads the screen's `KEYS`: a list of (key, label) in display order. It
+    drops the navigation keys (`NAV_KEYS`) and always ends with `q close` and
+    `? keys` (the help screen lists every key). An item never splits across
+    lines.
     """
 
     DEFAULT_CSS = "KeyBar { dock: bottom; height: auto; background: $tn-bg-dark; padding: 0 1; }"
@@ -185,9 +190,8 @@ class KeyBar(Static):
             t = Text().append(ask[0], FG).append("  ")
             t.append("y", BLUE).append(" yes", DIM).append(" · ", DARK3).append("n", BLUE).append(" no", DIM)
             return t
-        items = list(getattr(self.screen, "KEYS", []))
-        if not any(lbl == "close" for _, lbl in items):
-            items.append(("q", "close"))
+        items = [kl for kl in getattr(self.screen, "KEYS", []) if kl[0] not in NAV_KEYS and kl[1] != "close"]
+        items += [("q", "close"), ("?", "keys")]
         width = max(20, self.content_size.width or self.app.size.width - 2)
         t, used = Text(), 0
         for key, label in items:
@@ -218,6 +222,52 @@ class LogScreen(ModalScreen):
             v.border_title = self.title_
             v.border_subtitle = "esc to close"
             yield Static(Text(self.text))
+
+
+class HelpScreen(ModalScreen):
+    """Every key of the screen below, in groups; Esc, q or ? closes.
+
+    `groups` is a list of (title, [(key, label), ...]); long lists split into two columns.
+    """
+
+    BINDINGS = [Binding("escape,q,question_mark", "dismiss", show=False, priority=True)]
+    DEFAULT_CSS = """
+    HelpScreen { align: center middle; }
+    HelpScreen #helpbox { width: auto; max-width: 96%; height: auto; max-height: 90%; border: round $tn-border;
+        background: $tn-bg; padding: 0 2; border-title-color: $tn-blue; border-subtitle-color: $tn-comment; }
+    HelpScreen .col { width: auto; height: auto; margin: 0 2 0 0; background: $tn-bg; }
+    """
+
+    def __init__(self, groups, title="keys"):
+        super().__init__()
+        self.groups, self.title_ = [(g, ks) for g, ks in groups if ks], title
+
+    def columns(self):
+        """Split the groups into one or two columns of about equal height."""
+        total = sum(len(ks) + 2 for _, ks in self.groups)
+        if total <= 14 or len(self.groups) < 2:
+            return [self.groups]
+        left, n = [], 0
+        for i, g in enumerate(self.groups):
+            if n and n + (len(g[1]) + 2) / 2 > total / 2 or i == len(self.groups) - 1:
+                break
+            left.append(g)
+            n += len(g[1]) + 2
+        return [left, self.groups[len(left):]]
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="helpbox") as b:
+            b.border_title = self.title_
+            b.border_subtitle = "esc to close"
+            for cols in self.columns():
+                w = max(len(k) for _, ks in cols for k, _ in ks)
+                t = Text()
+                for i, (g, ks) in enumerate(cols):
+                    t.append(("\n" if i else "") + g + "\n", f"bold {AMBER}")
+                    for k, lbl in ks:
+                        t.append(k.ljust(w), BLUE).append("  " + lbl + "\n", DIM)
+                t.rstrip()
+                yield Static(t, classes="col")
 
 
 class InputScreen(ModalScreen):

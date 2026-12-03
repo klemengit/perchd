@@ -89,6 +89,8 @@ class BudgetScreen(Screen):
 
     BINDINGS = [Binding("h,left", "app.pop_screen", "back")]
     KEYS = [("h ⌫", "back"), ("j k", "day"), ("- +", "allowance -1/+1 %"), ("tab", "next account")]
+    HELP = [("move", [("j k", "day"), ("tab", "next account"), ("h ⌫", "back")]),
+            ("this row", [("- +", "allowance -1/+1 %")]), ("more", [("q", "close the hub")])]
 
     def compose(self) -> ComposeResult:
         yield Static(crumb("projects", "budget", right="allowance per day of each account's week, % of its weekly quota, unused carries forward; all hosts"),
@@ -117,6 +119,9 @@ class AccountsScreen(Screen):
                 Binding("C", "copy", "copy to host"), Binding("R", "reload", "refresh")]
     KEYS = [("h ⌫", "back"), ("j k", "move"), ("n", "alias"), ("x", "enable/disable"), ("+", "add account"),
             ("C", "copy to host"), ("R", "refresh")]
+    HELP = [("move", [("j k", "move"), ("h ⌫", "back")]),
+            ("this row", [("n", "alias"), ("x", "enable/disable")]),
+            ("more", [("+", "add account"), ("C", "copy to host"), ("R", "refresh"), ("q", "close the hub")])]
 
     def compose(self) -> ComposeResult:
         yield Static(crumb("projects", "accounts", right="per machine; autorun skips disabled accounts"),
@@ -239,7 +244,9 @@ class SettingsScreen(Screen):
     BINDINGS = [Binding("enter", "edit", priority=True), Binding("e,l,right", "edit", show=False),
                 Binding("escape,h,left", "app.pop_screen", show=False), Binding("j", "cursor(1)", show=False),
                 Binding("k", "cursor(-1)", show=False)]
-    KEYS = [("esc h", "back"), ("j k", "move"), ("⏎ e", "edit and save on all machines")]
+    KEYS = [("esc h", "back"), ("j k", "move"), ("e", "edit and save on all machines")]
+    HELP = [("move", [("j k", "move"), ("esc h", "back")]),
+            ("this row", [("⏎ e l", "edit, save on all machines")]), ("more", [("q", "close the hub")])]
 
     def compose(self) -> ComposeResult:
         yield Static(crumb("projects", "settings", right="all machines"), classes="top")
@@ -309,7 +316,9 @@ class ProjectEditScreen(Screen):
     BINDINGS = [Binding("enter", "edit", priority=True), Binding("e,l,right,space", "edit", show=False),
                 Binding("escape,h,left,backspace", "app.pop_screen", show=False), Binding("j", "cursor(1)", show=False),
                 Binding("k", "cursor(-1)", show=False)]
-    KEYS = [("esc h", "back"), ("j k", "move"), ("⏎ e", "edit or next option")]
+    KEYS = [("esc h", "back"), ("j k", "move"), ("e", "edit or next option")]
+    HELP = [("move", [("j k", "move"), ("esc h ⌫", "back")]),
+            ("this row", [("⏎ e l space", "edit or next option")]), ("more", [("q", "close the hub")])]
 
     def __init__(self, hosts, accounts, host, proj):
         super().__init__()
