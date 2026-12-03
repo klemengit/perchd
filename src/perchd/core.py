@@ -48,6 +48,13 @@ DEFAULT_PROMPT = (
     "until the plan is done. Never git push. If you need a decision from the user, "
     "write the reason to .perchd/BLOCKED and stop."
 )
+SHARED_RULE = (
+    "Others may work on this project too. Before you choose a step, look at origin (git fetch is "
+    "done): remote branches, open pull requests and issue assignees (use gh if it is available), "
+    "and recent commits by others. Skip any item that already has a remote branch, an open pull "
+    "request, an issue assigned to someone else, or recent commits by someone else, and take the "
+    "next free one. If nothing is free, write that to .perchd/BLOCKED and stop."
+)
 BLOCKED_FILES = (".perchd/BLOCKED", ".autorun/BLOCKED")
 CACHE_S = 60
 WATCH_S = 300  # the watchdog checks usage this often during a run
@@ -343,6 +350,63 @@ def blocked(proj):
     return None
 
 
+def _git(path, *args, timeout=10):
+    """Run git in `path`; return (returncode, stdout, stderr). A missing git or a timeout gives code 1."""
+    try:
+        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, "", str(e)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def sync_repo(path):
+    """Bring the project's git copy up to date with its upstream before a run: (ok, note).
+
+    Not ok (the run must not start) with uncommitted tracked changes, with local and
+    upstream commits both new, or when the fast-forward fails. A failed fetch is ok.
+    """
+    if _git(path, "rev-parse", "--is-inside-work-tree")[1] != "true":
+        return True, "not a git repo"
+    if _git(path, "fetch", "--quiet", timeout=60)[0]:
+        return True, "not synced: fetch failed"
+    if _git(path, "rev-parse", "--abbrev-ref", "@{u}")[0]:
+        return True, "no upstream"
+    if _git(path, "status", "--porcelain", "--untracked-files=no")[1]:
+        return False, "needs sync: uncommitted changes"
+    code, out, _ = _git(path, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+    try:
+        ahead, behind = map(int, out.split())
+    except ValueError:
+        return True, "not synced: cannot compare with upstream"
+    if not behind:
+        return True, f"ahead {ahead}" if ahead else ""
+    if ahead:
+        return False, f"needs sync: {ahead} ahead, {behind} behind origin"
+    code, _, err = _git(path, "merge", "--ff-only", "@{u}", timeout=60)
+    if code:
+        return False, "needs sync: " + (err.splitlines() or ["merge failed"])[0]
+    return True, f"pulled {behind} commits"
+
+
+def needs_sync():
+    """Return {project: {"reason", "at"}} of projects the last tick could not sync."""
+    try:
+        return json.loads(state("needs_sync.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def mark_sync(name, reason=None):
+    """Record why `name` needs a sync (`reason`), or clear its mark (None)."""
+    d = needs_sync()
+    if reason is None:
+        if d.pop(name, None) is None:
+            return
+    else:
+        d[name] = {"reason": reason, "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+    state("needs_sync.json").write_text(json.dumps(d))
+
+
 def runs(project=None, day=None):
     """Return recorded runs, optionally filtered by project and start date (accounts by email)."""
     n2e = num2email()
@@ -498,15 +562,15 @@ def project_state(p):
     return "ready"
 
 
-def ranked_projects(cfg, today):
-    """Ready projects ordered by runs_today / priority (ties: higher priority first)."""
+def ranked_projects(cfg, today, exclude=()):
+    """Ready projects (not in `exclude`) ordered by runs_today / priority (ties: higher priority first)."""
     cands = [(len(runs(n, today)) / p["priority"], -p["priority"], n)
-             for n, p in cfg["projects"].items() if project_state(p) == "ready"]
+             for n, p in cfg["projects"].items() if project_state(p) == "ready" and n not in exclude]
     return [c[2] for c in sorted(cands)]
 
 
-def decide(cfg, accs, now, only=None, ignore_window=False):
-    """Return (account_info or None, project or None, reason) for a tick now."""
+def decide(cfg, accs, now, only=None, ignore_window=False, exclude=()):
+    """Return (account_info or None, project or None, reason) for a tick now; `exclude` names are skipped."""
     if cfg["paused"]:
         return None, None, "paused"
     if (r := running()):
@@ -522,9 +586,9 @@ def decide(cfg, accs, now, only=None, ignore_window=False):
         st = project_state(p) if p else "unknown"
         if st not in ("ready", "paused", "off"):
             return None, None, f"project {only} is {st}"
-        names = [only]
+        names = [only] * (only not in exclude)
     else:
-        names = ranked_projects(cfg, now.date().isoformat())
+        names = ranked_projects(cfg, now.date().isoformat(), exclude)
     if not names:
         return None, None, "no ready project"
     why = None
@@ -629,7 +693,7 @@ def _kill(proc, grace=30):
     return proc.wait()
 
 
-def run_project(cfg, acc, name, manual=False):
+def run_project(cfg, acc, name, manual=False, sync=""):
     """Run one session for `name` as account `acc` under the lock; record it.
 
     Every WATCH_S seconds a watchdog samples usage and stops the run (`stopped`
@@ -645,7 +709,7 @@ def run_project(cfg, acc, name, manual=False):
     sid = str(uuid.uuid4())  # known up front, so the hub can show the run's conversation while it works
     state("running.json").write_text(json.dumps(
         {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
-         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual}))
+         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual, "sync": sync}))
     ensure_path(cfg)
     env = dict(os.environ)
     if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
@@ -654,7 +718,8 @@ def run_project(cfg, acc, name, manual=False):
         (shim / "claude").unlink(missing_ok=True)
         (shim / "claude").symlink_to(Path(shutil.which(cfg["claude_cmd"]) or cfg["claude_cmd"]).resolve())
         env["PATH"] = f"{shim}:{env['PATH']}"
-    prompt = (p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).replace("{roadmap}", p["roadmap"])
+    prompt = ((p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).replace("{roadmap}", p["roadmap"])
+              + "\n\n" + SHARED_RULE)
     limit = ["timeout", f"{cfg['max_minutes']}m"] if float(cfg["max_minutes"] or 0) > 0 else []
     cmd = ["nice", "-n", "10", *limit, cfg["cswap_cmd"], "run",
            num, "--", "-p", prompt, "--session-id", sid, "--output-format", "json", *p["claude_args"]]
@@ -680,7 +745,7 @@ def run_project(cfg, acc, name, manual=False):
            "h5_after": after.get("h5"), "summary": str(res.get("result", ""))[:300],
            "cost": res.get("total_cost_usd", res.get("cost_usd")), "log": str(log),
            "session_id": res.get("session_id") or sid, "stopped": stopped,
-           "manual": manual, "blocked": blocked(p)}
+           "manual": manual, "blocked": blocked(p), "sync": sync}
     append(state("runs.jsonl"), rec)
     state("running.json").unlink(missing_ok=True)
     lockf.close()
@@ -693,11 +758,21 @@ def tick(dry_run=False, only=None, ignore_window=False):
     accs = sample(cfg, force=True)
     if migrate(cfg, accs):
         save_config(cfg)
-    acc, proj, why = decide(cfg, accs, now(cfg), only, ignore_window)
-    print(("[dry-run] " if dry_run else "") + why)
-    if proj and not dry_run:
-        rec = run_project(cfg, acc, proj, manual=ignore_window)
-        print(json.dumps(rec, indent=1) if rec else "")
+    skip = set()
+    while True:  # a project that needs a sync is marked and skipped; try the next one
+        acc, proj, why = decide(cfg, accs, now(cfg), only, ignore_window, skip)
+        print(("[dry-run] " if dry_run else "") + why)
+        if not proj or dry_run:
+            return
+        ok, note = sync_repo(cfg["projects"][proj]["path"])
+        if ok:
+            mark_sync(proj)
+            break
+        mark_sync(proj, note)
+        print(f"{proj}: {note}")
+        skip.add(proj)
+    rec = run_project(cfg, acc, proj, manual=ignore_window, sync=note)
+    print(json.dumps(rec, indent=1) if rec else "")
 
 
 def status(host=None):
@@ -717,20 +792,23 @@ def status(host=None):
     if run and run.get("project") in cfg["projects"]:
         run = {**run, "limits": run_limits(cfg, run, accs.get(run.get("account")), t),
                **run_progress(cfg["projects"][run["project"]]["path"], run.get("started") or "")}
-    projects = []
+    projects, sync = [], needs_sync()
     for n, p in cfg["projects"].items():
         rt = runs(n, day)
         last = (runs(n) or [None])[-1]
         st = project_state(p)
         if run and run.get("project") == n:
             st = "running"
+        elif st == "ready" and n in sync:
+            st = "needs sync"
         done, total = progress(p)
         projects.append({"name": n, "path": p["path"], "roadmap": p["roadmap"],
                          "account": by_email(p["account"]), "priority": p["priority"], "enabled": p["enabled"], "paused": p["paused"],
                          "archived": p.get("archived", False), "marked": p.get("marked", True),
                          "state": st, "blocked": blocked(p), "done": done, "total": total,
-                         "runs_today": len(rt), "last_run": last})
-    _, proj, why = decide(cfg, accs, t)
+                         "runs_today": len(rt), "last_run": last,
+                         "sync": sync[n]["reason"] if n in sync else ""})
+    _, proj, why = decide(cfg, accs, t, exclude=sync)
     timer = Path.home() / ".config/systemd/user/timers.target.wants/perchd.timer"
     return {"host": host or cfg.get("host_name") or "local", "now": t.isoformat(timespec="seconds"), "timer": timer.exists(),
             "config": {k: v for k, v in cfg.items() if k != "projects" and k not in OLD_KEYS},
