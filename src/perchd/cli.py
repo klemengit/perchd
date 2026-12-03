@@ -67,6 +67,90 @@ def cmd_set(args):
     core.save_config(cfg)
 
 
+def _dur(a, b):
+    """'1h 05m' between two ISO times."""
+    from datetime import datetime
+
+    m = int((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds() // 60)
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def _indent(text, n=4):
+    return "\n".join(" " * n + ln for ln in text.splitlines())
+
+
+def format_show(d):
+    """The dict of core.show as readable text."""
+    c, out = d["config"], []
+    out.append(f"{d['name']}: {d['state']}  ({d['progress']['done']}/{d['progress']['total']} roadmap items,"
+               f" {d['runs_today']} runs today)")
+    flags = [k for k in ("enabled", "paused", "marked", "archived") if c[k]] or ["none"]
+    out.append(f"  path {c['path']}  roadmap {c['roadmap']}\n  account {c['account']}  priority {c['priority']}"
+               f"  prompt {c['prompt']}  flags {', '.join(flags)}")
+    if d["blocked"]:
+        out.append("BLOCKED:\n" + _indent(d["blocked"], 2))
+    if d["needs_sync"]:
+        out.append(f"needs sync: {d['needs_sync']}")
+    r = d["running"]
+    if r:
+        out.append(f"running since {r['started']} ({'by hand' if r.get('manual') else 'scheduled'}),"
+                   f" account {r['account']}, session {r.get('session_id')}")
+        if r.get("note"):
+            out.append(f"  note: {r['note']}")
+        lim = r.get("limits")
+        if lim:
+            out.append(f"  usage 7d {lim['d7']}% of {lim['allowed']}% allowed, 5h {lim['h5']}% (limits {lim['max_5h']}/{lim['max_7d']}%)")
+        if r.get("commits"):
+            out.append(f"  {r['commits']} commits, last: {r['last']}")
+        if r.get("step"):
+            out.append("  now:\n" + _indent(r["step"]))
+    last = d["last_run"]
+    if last:
+        out.append(f"last run {last['start']} to {last['end']} ({_dur(last['start'], last['end'])}),"
+                   f" exit {last['exit']}: {last['end_reason']}"
+                   + ("  by hand" if last.get("manual") else ""))
+        out.append(f"  account {last['account']}  7d {last.get('d7_before')}% -> {last.get('d7_after')}%"
+                   + (f"  sync: {last['sync']}" if last.get("sync") else ""))
+        if last.get("note"):
+            out.append(f"  note: {last['note']}")
+        out.append("  result:\n" + _indent(last.get("result") or "(none)"))
+    else:
+        out.append("no runs yet")
+    return "\n".join(out)
+
+
+def cmd_show(name, as_json):
+    """Print the whole state of one project."""
+    try:
+        d = core.show(name)
+    except KeyError:
+        sys.exit(f"unknown project {name}; projects here: {', '.join(core.load_config()['projects']) or '(none)'}")
+    print(json.dumps(d) if as_json else format_show(d))
+
+
+def skill_text():
+    from importlib.resources import files
+
+    return files("perchd").joinpath("skill/SKILL.md").read_text()
+
+
+def skill_install(path="~/.claude/skills/perchd"):
+    """Write the bundled SKILL.md into `path`; return the file."""
+    d = Path(path).expanduser()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(skill_text())
+    return d / "SKILL.md"
+
+
+def skill_check(path="~/.claude/skills/perchd"):
+    """'missing', 'up to date' or 'differs' for the installed copy."""
+    f = Path(path).expanduser() / "SKILL.md"
+    if not f.exists():
+        return f"not installed ({f}); perchd skill install writes it"
+    return (f"installed copy is up to date ({f})" if f.read_text() == skill_text()
+            else f"installed copy differs from this version ({f}); perchd skill install updates it")
+
+
 def cmd_log(name):
     """Print the result text (or raw output) of the last run of a project."""
     rs = core.runs(name)
@@ -181,10 +265,13 @@ def deploy(host, timer=False):
            f" && echo \"{host}: perchd $($HOME/.local/bin/perchd version)\"")
     if timer:
         cmd += " && $HOME/.local/bin/perchd install-timer"
+    cmd += (" && { [ ! -d $HOME/.claude ] || $HOME/.local/bin/perchd skill install; }")
     r = subprocess.run(["ssh", host, cmd])
     shutil.rmtree(out, ignore_errors=True)
     if r.returncode:
         sys.exit(f"deploy to {host} failed (exit {r.returncode})")
+    if (Path.home() / ".claude").is_dir():
+        print(f"local:  skill: wrote {skill_install()}")
     print(f"{host}: timer: {timer_state(host)}")
 
 
@@ -260,6 +347,7 @@ def main():
     t = sub.add_parser("tick")
     t.add_argument("--dry-run", action="store_true")
     t.add_argument("--project", help=argparse.SUPPRESS)
+    t.add_argument("--note", help=argparse.SUPPRESS)
     st = sub.add_parser("status")
     st.add_argument("--json", action="store_true")
     st.add_argument("--as", dest="as_", metavar="HOST", help="the name the caller uses for this machine")
@@ -305,11 +393,17 @@ def main():
     sub.add_parser("retire-session", help="move a session's files to moved-backups").add_argument("id")
     sub.add_parser("cswap").add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("add-account")
-    for c in ("remove", "unblock", "run-now", "log"):
+    for c in ("remove", "unblock", "log"):
         sub.add_parser(c).add_argument("name")
+    rn = sub.add_parser("run-now", help="start one run of a project now, in the background")
+    rn.add_argument("name")
+    rn.add_argument("--note", help="a one-off instruction for this run only (put before the prompt)")
+    sw = sub.add_parser("show", help="the whole state of one project on this machine")
+    sw.add_argument("name")
+    sw.add_argument("--json", action="store_true")
     sub.add_parser("install-timer")
-    sk = sub.add_parser("skill", help="install the perchd agent skill (SKILL.md) for Claude Code")
-    sk.add_argument("action", choices=["install"])
+    sk = sub.add_parser("skill", help="install the perchd agent skill (SKILL.md) for Claude Code, or check it")
+    sk.add_argument("action", nargs="?", choices=["install", "check"], default="check")
     sk.add_argument("--path", default="~/.claude/skills/perchd", help="folder for SKILL.md (default %(default)s)")
     sub.add_parser("config", help="print the commented example configuration").add_argument(
         "--example", action="store_true", required=True)
@@ -331,7 +425,7 @@ def main():
         print(f"perchd: moved {m}", file=sys.stderr)
 
     if args.cmd == "tick":
-        core.tick(args.dry_run, args.project, ignore_window=bool(args.project))
+        core.tick(args.dry_run, args.project, ignore_window=bool(args.project), note=args.note or "")
     elif args.cmd == "status":
         s = core.status(args.as_)
         if args.json:
@@ -415,21 +509,24 @@ def main():
             (Path(p["path"]) / f).unlink(missing_ok=True)
         core.mark_sync(args.name)
     elif args.cmd == "run-now":
-        subprocess.Popen([sys.executable, "-m", "perchd", "tick", "--project", args.name],
+        if args.name not in core.load_config()["projects"]:
+            sys.exit(f"unknown project {args.name}; projects here: {', '.join(core.load_config()['projects']) or '(none)'}")
+        subprocess.Popen([sys.executable, "-m", "perchd", "tick", "--project", args.name,
+                          *(["--note", args.note] if args.note else [])],
                          start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f"started {args.name} in background")
+    elif args.cmd == "show":
+        cmd_show(args.name, args.json)
     elif args.cmd == "log":
         cmd_log(args.name)
     elif args.cmd == "install-timer":
         install_timer()
     elif args.cmd == "skill":
-        from importlib.resources import files
-
-        d = Path(args.path).expanduser()
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "SKILL.md").write_text(files("perchd").joinpath("skill/SKILL.md").read_text())
-        print(f"wrote {d / 'SKILL.md'}")
+        if args.action == "install":
+            print(f"wrote {skill_install(args.path)}")
+        else:
+            print(skill_check(args.path))
     elif args.cmd == "config":
         from perchd import examples
 

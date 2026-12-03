@@ -694,11 +694,12 @@ def _kill(proc, grace=30):
     return proc.wait()
 
 
-def run_project(cfg, acc, name, manual=False, sync=""):
+def run_project(cfg, acc, name, manual=False, sync="", note=""):
     """Run one session for `name` as account `acc` under the lock; record it.
 
     Every WATCH_S seconds a watchdog samples usage and stops the run (`stopped`
-    in the record) when `stop_reason` gives a reason.
+    in the record) when `stop_reason` gives a reason. `note` is a one-off
+    instruction for this run, put before the prompt and kept in the record.
     """
     p, num, email = cfg["projects"][name], acc["number"], acc["email"]  # the cswap number only for `cswap run`
     lockf = open(state("run.lock"), "a")
@@ -710,7 +711,7 @@ def run_project(cfg, acc, name, manual=False, sync=""):
     sid = str(uuid.uuid4())  # known up front, so the hub can show the run's conversation while it works
     state("running.json").write_text(json.dumps(
         {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
-         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual, "sync": sync}))
+         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual, "sync": sync, "note": note}))
     ensure_path(cfg, full=True)
     env = dict(os.environ)
     if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
@@ -721,6 +722,8 @@ def run_project(cfg, acc, name, manual=False, sync=""):
         env["PATH"] = f"{shim}:{env['PATH']}"
     prompt = ((p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).replace("{roadmap}", p["roadmap"])
               + "\n\n" + SHARED_RULE)
+    if note:
+        prompt = f"Instruction for this run from the user: {note}\n\n{prompt}"
     limit = ["timeout", f"{cfg['max_minutes']}m"] if float(cfg["max_minutes"] or 0) > 0 else []
     cmd = ["nice", "-n", "10", *limit, cfg["cswap_cmd"], "run",
            num, "--", "-p", prompt, "--session-id", sid, "--output-format", "json", *p["claude_args"]]
@@ -746,15 +749,15 @@ def run_project(cfg, acc, name, manual=False, sync=""):
            "h5_after": after.get("h5"), "summary": str(res.get("result", ""))[:300],
            "cost": res.get("total_cost_usd", res.get("cost_usd")), "log": str(log),
            "session_id": res.get("session_id") or sid, "stopped": stopped,
-           "manual": manual, "blocked": blocked(p), "sync": sync}
+           "manual": manual, "blocked": blocked(p), "sync": sync, "note": note}
     append(state("runs.jsonl"), rec)
     state("running.json").unlink(missing_ok=True)
     lockf.close()
     return rec
 
 
-def tick(dry_run=False, only=None, ignore_window=False):
-    """Sample usage, decide, and (unless dry_run) run one session."""
+def tick(dry_run=False, only=None, ignore_window=False, note=""):
+    """Sample usage, decide, and (unless dry_run) run one session; `note` goes to that run only."""
     cfg = load_config()
     accs = sample(cfg, force=True)
     if migrate(cfg, accs):
@@ -765,14 +768,14 @@ def tick(dry_run=False, only=None, ignore_window=False):
         print(("[dry-run] " if dry_run else "") + why)
         if not proj or dry_run:
             return
-        ok, note = sync_repo(cfg["projects"][proj]["path"])
+        ok, sync_note = sync_repo(cfg["projects"][proj]["path"])
         if ok:
             mark_sync(proj)
             break
-        mark_sync(proj, note)
-        print(f"{proj}: {note}")
+        mark_sync(proj, sync_note)
+        print(f"{proj}: {sync_note}")
         skip.add(proj)
-    rec = run_project(cfg, acc, proj, manual=ignore_window, sync=note)
+    rec = run_project(cfg, acc, proj, manual=ignore_window, sync=sync_note, note=note)
     print(json.dumps(rec, indent=1) if rec else "")
 
 
@@ -818,3 +821,49 @@ def status(host=None):
             "budget": budget(cfg, accs, t.date()),
             "running": run, "decision": {"project": proj, "reason": why},
             "samples": [{"ts": s["ts"], **{n: a["d7"] for n, a in s["acc"].items()}} for s in samples]}
+
+
+def current_step(sid, lines=3):
+    """First `lines` lines of the last assistant text of session `sid` (its transcript), or ''."""
+    from perchd import sessions
+
+    try:
+        for f in sessions.find_transcript(sid):
+            for role, text in reversed(sessions.preview(f, n=6)):
+                if role == "assistant":
+                    return "\n".join(text.splitlines()[:lines])
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def show(name):
+    """Everything this machine knows about project `name`, as one dict (raises KeyError when unknown)."""
+    cfg = load_config()
+    p = cfg["projects"][name]
+    t = now(cfg)
+    run = running()
+    done, total = progress(p)
+    st, sync = project_state(p), needs_sync()
+    cur = None
+    if run and run.get("project") == name:
+        st = "running"
+        accs = sample(cfg)
+        cur = {**run, "limits": run_limits(cfg, run, accs.get(run.get("account")), t),
+               **run_progress(p["path"], run.get("started") or ""),
+               "step": current_step(run["session_id"]) if run.get("session_id") else ""}
+    elif st == "ready" and name in sync:
+        st = "needs sync"
+    last = (runs(name) or [None])[-1]
+    if last:
+        text = Path(last["log"]).read_text() if Path(last["log"]).exists() else ""
+        last = {**last, "end_reason": end_reason(last), "result": _parse_result(text).get("result", "")}
+    prompt = p.get("prompt") or cfg.get("prompt")
+    return {"name": name, "state": st,
+            "config": {"path": p["path"], "roadmap": p["roadmap"], "account": by_email(p["account"]),
+                       "priority": p["priority"], "enabled": p["enabled"], "paused": p["paused"],
+                       "marked": p.get("marked", True), "archived": p.get("archived", False),
+                       "prompt": "custom" if prompt else "default"},
+            "progress": {"done": done, "total": total},
+            "blocked": blocked(p), "needs_sync": sync[name]["reason"] if name in sync else None,
+            "running": cur, "last_run": last, "runs_today": len(runs(name, t.date().isoformat()))}
