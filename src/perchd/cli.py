@@ -75,7 +75,8 @@ def cmd_log(name):
     p = Path(rs[-1]["log"])
     text = p.read_text() if p.exists() else ""
     res = core._parse_result(text)
-    print(f"{rs[-1]['start']}  exit {rs[-1]['exit']}  account {rs[-1]['account']}\n")
+    print(f"{rs[-1]['start']}  exit {rs[-1]['exit']} ({core.end_reason(rs[-1])})  account {rs[-1]['account']}"
+          + ("  by hand" if rs[-1].get("manual") else "") + "\n")
     print(res.get("result") or text or "(empty output)")
     err = p.with_suffix(".err")
     if err.exists() and err.read_text().strip():
@@ -338,7 +339,8 @@ def main():
         else:
             print(f"{s['host']}: {s['decision']['reason']}")
             for p in s["projects"]:
-                print(f"  {p['name']:20} {p['state']:8} {p['done']}/{p['total']} prio {p['priority']}")
+                print(f"  {p['name']:20} {p['state']:8} {p['done']}/{p['total']} prio {p['priority']}"
+                      + (f"  last run: {core.end_reason(p['last_run'])}" if p.get("last_run") else ""))
     elif args.cmd == "version":
         print(version())
     elif args.cmd == "roots":

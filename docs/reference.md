@@ -362,7 +362,16 @@ recorded as `stopped` in the run record:
 - `window end`: the run window closed (not for `perchd run-now`);
 - `weekly reset`: the account's weekly reset passed.
 
-`stopped` is null when the run ended by itself. With `max_minutes` above 0,
+`stopped` is null when the run ended by itself. The record also has `manual`
+(true for `run-now`). The hub and `perchd log` show the end reason: `stopped`
+(`cap` is shown as `allowance`), else `blocked`, `finished` (exit 0),
+`time limit` (124), `killed` (143) or `failed (exit N)`. Records from older
+versions have no `stopped` or `manual`.
+
+While a run goes, `running.json` also has `manual`, and `perchd status --json`
+adds `running.limits` (used and allowed %, 5h and 7d limits, weekly reset,
+window end for scheduled runs) and `running.commits`, `last_ts`, `last` (git
+commits since the run started). With `max_minutes` above 0,
 `timeout` also ends a run after that many minutes (default 0: no time limit).
 
 Config: `~/.config/perchd/config.toml` (see [Configuration](#configuration)). State

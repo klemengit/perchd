@@ -137,7 +137,8 @@ A run finds the project's plan (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap,
 issues, OpenSpec), works through it step by step, commits locally and never
 pushes. A watchdog stops it when the account's 7-day % reaches `allowed`, at a
 5h/7d limit, at the window end (not for run-now) or at the weekly reset; the
-run record's `stopped` gives the reason. When it needs a decision it writes the reason to
+run record's `stopped` gives the reason (`manual` says if it was run-now).
+`status --json` shows `running.limits` and the commits of a running run. When it needs a decision it writes the reason to
 `.perchd/BLOCKED` and the project waits until unblocked.
 
 Other commands: `perchd version`, `perchd config --example` (commented example
