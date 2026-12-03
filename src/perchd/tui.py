@@ -43,7 +43,7 @@ from perchd import backend as hc
 from perchd import core, sessions
 from perchd.theme import THEME
 from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
-                        InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, progress_text, tokens)
+                        InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
 
 
 HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
@@ -986,34 +986,48 @@ class ProjectScreen(Screen):
         self.query_one(KeyBar).sync()
 
     def render_strip(self, h, p):
-        t = Text().append(" autorun ", f"bold {MAGENTA}").append(" ")
+        """The autorun strip: state, then (while a run goes) its limits and progress, else the last run.
+
+        One fact per line, continuation lines indented under the first.
+        """
+        t, pad = Text().append(" autorun ", f"bold {MAGENTA}").append(" "), "\n" + " " * 10
         if not p:
             t.append("off for this project", DIM).append(" · ", DIM).append("m marks it for autorun", DIM)
             return self.query_one("#strip", Static).update(t)
-        st = self.app.data[h]["status"]
+        run = self.app.autorun_of(self.sp)
         if not p["enabled"]:
             t.append("disabled", DIM).append(" · ", DIM).append("e turns it on, r runs it once", DIM)
+        elif run:
+            t.append_text(state_text("running"))
+            if "manual" in run:
+                t.append(" · ", DIM).append("by hand" if run["manual"] else "scheduled", FG)
+            t.append(" · ", DIM).append(f"for {ago(run.get('started'))}", DIM)
+            t.append(" · ", DIM).append(f"prio {p['priority']}", DIM)
+            lim = {k: v for k, v in (run.get("limits") or {}).items() if k != "manual"}
+            if lim:
+                t.append(pad).append_text(limits_text(lim))
+            n, step = run.get("commits"), self.steps.get(run.get("session_id"))
+            if n or step:
+                t.append(pad)
+                if n:
+                    t.append(f"{n} commit{'s' if n != 1 else ''}", FG).append(" · " if step else "", DIM)
+                if step:
+                    t.append("now: ", DIM).append(step, FG_DARK)
+            return self.query_one("#strip", Static).update(t)
         else:
-            t.append_text(bar(p["priority"], 100, 8, color=MAGENTA)).append(f" {p['priority']}  ", FG)
-            t.append_text(state_text(p["state"]))
-            d = st.get("decision", {})
+            t.append_text(state_text(p["state"])).append(" · ", DIM).append(f"prio {p['priority']}", DIM)
             if p.get("sync"):
                 t.append(" · ", DIM).append(p["sync"], AMBER)
+            d = self.app.data[h]["status"].get("decision", {})
             t.append(" · next: ", DIM).append(d.get("reason", "-") if d.get("project") in (None, p["name"]) else
                                              f"{d.get('project')} first", FG)
         lr = p.get("last_run")
         if lr:
-            ok = lr["exit"] == 0
-            t.append("   last run ", DIM).append(f"{ago(lr['end'])} ago ", DIM).append("✓ " if ok else "✕ ", TEAL if ok else RED)
-            t.append(core.end_reason(lr), TEAL if core.end_reason(lr) == "finished" else AMBER).append(" · ", DIM)
-            t.append((lr.get("summary") or "").replace("\n", " "), DIM)
-        run = self.app.autorun_of(self.sp)
-        if run:
-            if run.get("limits"):
-                t.append("\n ").append_text(limits_text(run["limits"]))
-            pt = progress_text(run, self.steps.get(run.get("session_id")))
-            if pt:
-                t.append("\n ").append_text(pt)
+            why = core.end_reason(lr)
+            t.append(pad).append("last run ", DIM).append(f"{ago(lr['end'])} ago: ", DIM)
+            t.append(why, TEAL if why == "finished" else AMBER)
+            if (lr.get("summary") or "").strip():
+                t.append(" · ", DIM).append(lr["summary"].replace("\n", " "), DIM)
         self.query_one("#strip", Static).update(t)
 
     def selected(self):

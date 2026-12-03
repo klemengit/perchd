@@ -90,11 +90,12 @@ directory. At the top: each account's 7-day and 5-hour usage, how much of its
 autorun allowance is left, and the autorun window.
 
 Open a folder with `l` to see its live and past sessions and a preview of the
-selected one. For a project marked for autorun, the bottom line shows its
-priority, state, the next decision and the last run with its end reason.
-While a run goes, two more lines show who started it (by hand or scheduled)
-and what stops it (allowance, 5h and 7d limits, weekly reset, window end), and
-how many commits it made and the last one. A run started by hand shows `by hand`
+selected one. For a project marked for autorun, the strip at the bottom shows
+its state and priority, then the next decision and the last run with its end
+reason. While a run goes, it shows instead who started it (by hand or
+scheduled) and for how long, what stops it (allowance, 5h and 7d limits,
+weekly reset, window end), and its commits and current step. A run started by
+hand shows `by hand`
 on the home screen, and `by hand, past 05:00` once the window has closed.
 
 ![A project's sessions: one live session waiting for an answer, past sessions with tokens and account, and the conversation preview](docs/img/project.png)

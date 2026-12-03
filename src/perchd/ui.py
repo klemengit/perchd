@@ -54,18 +54,6 @@ def limits_text(lim):
     return t
 
 
-def progress_text(run, step=None):
-    """'31 commits · last 03:54 Merge ...' of a running run, then its current step (first line) when known."""
-    t = Text()
-    if run.get("commits"):
-        n = run["commits"]
-        t.append(f"{n} commit{'s' if n != 1 else ''}", FG).append(" · last ", DIM)
-        t.append(run["last_ts"][11:16] + " ", DIM).append(run.get("last") or "", FG_DARK)
-    if step:
-        t.append("  ·  " if t else "", DIM).append("now: ", DIM).append(step, FG_DARK)
-    return t
-
-
 def bar(value, maxv, width, marker=None, color=None):
     """A thin bar: track in bg_highlight, fill coloured by level (or `color`), pace marker in fg_dark."""
     frac = 0.0 if value is None else min(max(value / maxv, 0.0), 1.0)
