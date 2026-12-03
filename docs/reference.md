@@ -184,7 +184,8 @@ text field, the filter, a form, a dialog); with nothing to cancel it does
 nothing and does not go back.
 
 The key bar shows only the actions that apply to the selected row. It leaves out
-the moving and opening keys (j k, Enter, l, h, arrows, PgUp PgDn). `?` opens a
+the moving and opening keys (j k, Enter, l, h, arrows, PgUp PgDn) and the keys
+that work the same everywhere (q, Esc, /, i, o, a, 0-9, b, c, s, S, p, R). `?` opens a
 list of every key of the current screen, grouped; Esc, q or ? closes it.
 The autorun
 keys (- +, space, r, e, u, A, L) appear when the row's folder is marked for

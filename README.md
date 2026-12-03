@@ -109,7 +109,7 @@ and `P` makes a new project from the session.
 
 ### Keys
 
-The key bar at the bottom shows the actions that apply to the selected row. Press `?` on any screen to list every key, including moving and opening.
+The key bar at the bottom shows only the actions of the selected row. Press `?` on any screen to list every key, including moving and opening.
 
 | Key | Action |
 |---|---|

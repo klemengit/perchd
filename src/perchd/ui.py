@@ -155,15 +155,18 @@ def crumb(*parts, right=""):
 
 # Keys the bar leaves out: moving and opening are known; `?` lists them.
 NAV_KEYS = {"j k", "h", "l", "⏎", "l ⏎", "h ⌫", "esc h", "←", "→", "↑ ↓", "PgUp PgDn"}
+# Keys that work the same everywhere (views, filters, other screens, close): `?` lists them too.
+COMMON_KEYS = {"q", "esc", "/", "i", "o", "a", "b", "c", "s", "S", "p", "R"}
 
 
 class KeyBar(Static):
     """Key hints that wrap onto as many lines as the width needs.
 
     Reads the screen's `KEYS`: a list of (key, label) in display order. It
-    drops the navigation keys (`NAV_KEYS`) and always ends with `q close` and
-    `? keys` (the help screen lists every key). An item never splits across
-    lines.
+    shows only the actions of the cursor row and the screen: it drops the
+    navigation keys (`NAV_KEYS`) and the common ones (`COMMON_KEYS`, 0-9) and
+    ends with `? keys` (the help screen lists every key). An item never splits
+    across lines.
     """
 
     DEFAULT_CSS = "KeyBar { dock: bottom; height: auto; background: $tn-bg-dark; padding: 0 1; }"
@@ -190,8 +193,9 @@ class KeyBar(Static):
             t = Text().append(ask[0], FG).append("  ")
             t.append("y", BLUE).append(" yes", DIM).append(" · ", DARK3).append("n", BLUE).append(" no", DIM)
             return t
-        items = [kl for kl in getattr(self.screen, "KEYS", []) if kl[0] not in NAV_KEYS and kl[1] != "close"]
-        items += [("q", "close"), ("?", "keys")]
+        items = [kl for kl in getattr(self.screen, "KEYS", []) if kl[0] not in NAV_KEYS | COMMON_KEYS
+                 and not kl[0].startswith("0-") and kl[1] != "close"]
+        items.append(("?", "keys"))
         width = max(20, self.content_size.width or self.app.size.width - 2)
         t, used = Text(), 0
         for key, label in items:
