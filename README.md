@@ -70,7 +70,7 @@ uv run perchd deploy server1 --timer
 ```bash
 perchd                  # open the hub (q closes it)
 perchd config --example # every setting with its default
-perchd skill install    # optional: the agent skill for Claude Code
+perchd skill install    # optional: the agent skill for Claude Code (`perchd skill` checks the installed copy)
 perchd install-timer    # optional: autorun on this machine (systemd user timer)
 ```
 
@@ -267,6 +267,16 @@ recent_days = 14                  # closed folders older than this are hidden
 `s` in the hub changes the run window and limits on all machines at once, and
 `p` pauses autorun on all machines. The [reference](docs/reference.md#configuration) shows the full
 example.
+
+## Looking at and steering a project
+
+```bash
+perchd show NAME [--json]            # config, BLOCKED text, needs-sync reason, running run, last run and its result
+perchd run-now NAME --note "TEXT"    # start a run now; the note goes before this run's prompt only
+```
+
+`perchd deploy HOST` also reinstalls the agent skill on HOST and on this
+machine (when `~/.claude` exists there).
 
 ## Agent skill
 

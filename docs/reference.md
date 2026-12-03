@@ -408,6 +408,20 @@ A host is named by its hosts.toml / ssh name, never by `hostname` (two
 containers can print the same one): the hub runs `perchd status --as NAME`;
 without `--as`, config `host_name` is used, else `local`.
 
+`perchd show NAME [--json]` prints everything this machine knows about one
+project: config (path, account, priority, flags, custom or default prompt),
+state, the full `.perchd/BLOCKED` text, the needs-sync reason, the running
+run (start, by hand or scheduled, session, limits, commits, the first lines
+of its last message read from the transcript) and the last run (times,
+exit, end reason, account, 7-day % before and after, sync note, result text
+from its log), and the number of runs today. An unknown name lists the
+project names.
+
+`perchd run-now NAME --note "TEXT"` starts a run with "Instruction for this
+run from the user: TEXT" before the prompt. The note is not kept in the
+config. It is passed to the background `tick --project` as a hidden `--note`
+argument and stored as `note` in `running.json` and in the run record.
+
 To remove an autorun project by hand: `perchd remove NAME` on its machine.
 
 ## Caps
@@ -567,7 +581,10 @@ values shown are the defaults unless marked "example".
 ## Agent skill
 
 `perchd skill install` writes the agent skill `SKILL.md` to
-`~/.claude/skills/perchd/` (`--path DIR` for another folder). It tells Claude
+`~/.claude/skills/perchd/` (`--path DIR` for another folder). `perchd skill`
+alone says whether the installed copy matches this version. `perchd deploy
+HOST` reinstalls the skill on HOST and on this machine, when `~/.claude`
+exists there. It tells Claude
 Code agents what perchd is, every CLI command with its `--json` output, how
 to set up a new machine, and the rules: check that a session is not live
 before resuming it, change caps or unmark projects only when asked, never

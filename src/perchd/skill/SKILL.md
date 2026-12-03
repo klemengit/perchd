@@ -1,6 +1,6 @@
 ---
 name: perchd
-description: Use perchd to see and act on Claude Code projects and sessions across several machines. Use it for an overview of project folders and their live or past sessions on every machine, to find, resume or move a session (also to another machine), to check subscription usage, autorun allowances and cswap accounts, to schedule unattended "autorun" runs of a project, and to set up perchd on a new machine.
+description: Use perchd to see and act on Claude Code projects and sessions on all machines, and to run projects unattended ("autorun"). Triggers - make a project autorun, run it overnight, start it now, how is the run doing, why did it stop, why is it blocked, approve and continue, burn the tokens, usage and allowance, find, resume or move a session (also to another machine), set up perchd on a new machine.
 ---
 
 # perchd
@@ -16,8 +16,9 @@ usage, the person's own sessions included, so autorun uses mainly what is left
 in the last two days before the reset. Accounts are managed with cswap (claude-swap); terminals with hc (the
 herdr-core CLI). The person uses the hub (`perchd`); agents use the CLI.
 
-Run a command on another machine with `ssh HOST ~/.local/bin/perchd ARGS`.
-Every command below works the same there.
+Run a command on another machine with `ssh HOST ~/.local/bin/perchd ARGS`
+(quote text arguments twice: `--note "'use tabs'"`). Every command below
+works the same there.
 
 ## Rules for agents
 
@@ -32,6 +33,37 @@ Every command below works the same there.
   in the state folder `moved-backups/` and rewrites the `cwd` fields).
 - `perchd run-now`, `perchd tick` and `perchd deploy` cost tokens or change
   other machines: run them only when asked.
+
+## Workflows
+
+Autorun recipes. Run them on the project's machine (`ssh HOST ~/.local/bin/perchd ...`
+for a server). Act only when the person asks.
+
+1. **Make a project autorun.** `perchd add NAME PATH` (flags: `--roadmap`,
+   `--priority`, `--account`), then `perchd status`: the project must show
+   `ready`. Without a timer on that machine only `run-now` starts it
+   (`perchd deploy HOST --timer`, see below).
+2. **Start it now.** `perchd run-now NAME [--note "TEXT"]`. The note is an
+   extra instruction for this run only. It ignores the run window, not the
+   allowance, the 5h/7d limits or the weekly reset: a refused start shows in
+   `perchd status`.
+3. **How is it doing.** `perchd show NAME`: state, the running run (limits,
+   commits, current step, note) and the last run.
+4. **Why did it stop, why is it blocked.** `perchd show NAME` gives the end
+   reason (`allowance`, `5h limit`, `7d limit`, `window end`, `weekly reset`,
+   `blocked`, `finished`, `time limit`, `killed`, `failed`), the result text
+   and the full BLOCKED text. "needs sync" means the git copy is not clean or
+   has diverged: look at `git status` and `git log HEAD...@{u}` in the
+   project, merge, rebase or reset as fits (ask first when work could be
+   lost). The next tick checks again.
+5. **Approve and continue.** The person answers the BLOCKED questions, then
+   `perchd unblock NAME` and `perchd run-now NAME --note "<the decision>"`.
+6. **After a run.** In the repo: `git log origin/main..main` and the
+   project's checks. Pull, merge or push only when the person says so.
+   Autorun never pushes.
+7. **Stop a run.** No command does it (`perchd stop` only ends the hub).
+   `perchd set project NAME paused true` keeps it from starting again. Ending
+   a run in progress means killing its process group: ask the person first.
 
 ## Commands
 
@@ -129,28 +161,30 @@ Autorun (scheduling of marked projects), on the project's machine:
 | `perchd set allowance_curve '[5,5,5,5,5,25,50]'` | allowance per day of the week for all accounts |
 | `perchd remove NAME` | forget a marked project |
 | `perchd unblock NAME` | delete the project's `.perchd/BLOCKED` and its "needs sync" mark |
-| `perchd run-now NAME` | start one run now (ignores the window, not the allowance) |
+| `perchd show NAME [--json]` | one project's whole state: config, BLOCKED text, needs-sync reason, running run, last run with its result |
+| `perchd run-now NAME [--note TEXT]` | start one run now (ignores the window, not the allowance or limits); the note is put before this run's prompt only |
 | `perchd log NAME` | output of the last run |
 | `perchd tick [--dry-run]` | what the timer runs; `--dry-run` prints the decision only |
 
 A run finds the project's plan (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap,
-issues, OpenSpec), works through it step by step, commits locally and never
-pushes. A watchdog stops it when the account's 7-day % reaches `allowed`, at a
-5h/7d limit, at the window end (not for run-now) or at the weekly reset; the
-run record's `stopped` gives the reason (`manual` says if it was run-now).
-`status --json` shows `running.limits` and the commits of a running run. When it needs a decision it writes the reason to
-`.perchd/BLOCKED` and the project waits until unblocked.
+issues, OpenSpec), works step by step, commits locally and never pushes. It
+gets the login shell's PATH. A watchdog stops it when the account's 7-day %
+reaches `allowed`, at a 5h/7d limit, at the window end (not for run-now) or
+at the weekly reset; the run record's `stopped` says which. When it needs a
+decision it writes the reason to `.perchd/BLOCKED` and the project waits
+until unblocked. `status --json` shows `running.limits` and commits.
 Before a run perchd fetches and fast-forwards the git copy. With uncommitted
 changes, or local and origin commits both new, the project is not run: state
-"needs sync" (reason in `status --json` as `sync`); sync it by hand, the next
-tick clears the mark. Every prompt ends with a rule to skip work that others
+"needs sync" (`sync` in `status --json`); sync it by hand, the next tick
+clears the mark. Every prompt ends with a rule to skip work that others
 already took (remote branch, pull request, assignee, recent commits).
 
-Other commands: `perchd version`, `perchd config --example` (commented example
-configuration), `perchd migrate` (moves an old autorun setup), `perchd skill
-install [--path DIR]`, `perchd cswap list --json`, `perchd add-account`
-(interactive login), `perchd [--popup] [--resident]` (the hub, for people),
-`perchd stop` (ends the resident hub).
+Other commands: `perchd version`, `perchd config --example`, `perchd migrate`
+(old autorun setup), `perchd skill [install]` (without `install`: tells if the
+installed copy matches this version; `deploy` reinstalls it),
+`perchd cswap list --json`, `perchd add-account` (interactive login),
+`perchd [--popup] [--resident]` (the hub, for people), `perchd stop` (ends
+the resident hub).
 
 ## Set up a new machine
 
