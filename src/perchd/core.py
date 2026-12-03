@@ -573,6 +573,44 @@ def stop_reason(cfg, email, acc, a, manual=False):
     return None
 
 
+def end_reason(rec):
+    """Why a run record ended: `stopped` ("cap" shows as "allowance"), else blocked, else from the exit code."""
+    if rec.get("stopped"):
+        return "allowance" if rec["stopped"] == "cap" else rec["stopped"]
+    code = rec.get("exit")
+    return ("blocked" if rec.get("blocked") else "finished" if code == 0 else "time limit" if code == 124
+            else "killed" if code in (143, -15) else f"failed (exit {code})")
+
+
+def run_limits(cfg, run, a, t):
+    """What stops the running run `run` of account sample `a`, from fresh numbers (None without a sample)."""
+    if not a or a.get("d7") is None:
+        return None
+    out = {"d7": a["d7"], "allowed": allowed_so_far(cfg, run.get("account"), a, t.date()), "h5": a.get("h5") or 0,
+           "max_5h": cfg["max_5h_pct"], "max_7d": cfg["max_7d_pct"]}
+    if a.get("d7_reset"):
+        out["reset"] = datetime.fromisoformat(a["d7_reset"]).astimezone(zone()).strftime("%a %H:%M")
+    if "manual" in run:  # runs of older code do not say
+        out["manual"] = run["manual"]
+        if not run["manual"]:
+            out["window_end"] = cfg["end_time"]
+    return out
+
+
+def run_progress(path, since):
+    """Commits in the repo at `path` since `since` (ISO): {"commits": n, "last_ts": iso, "last": subject}, or {}."""
+    try:
+        r = subprocess.run(["git", "-C", path, "log", f"--since={since}", "--format=%cI%x09%s"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    lines = r.stdout.splitlines() if r.returncode == 0 else []
+    if not lines:
+        return {}
+    ts, _, subj = lines[0].partition("\t")
+    return {"commits": len(lines), "last_ts": ts, "last": subj}
+
+
 def _kill(proc, grace=30):
     """SIGTERM the run's process group, then SIGKILL what is left after `grace` seconds."""
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
@@ -607,7 +645,7 @@ def run_project(cfg, acc, name, manual=False):
     sid = str(uuid.uuid4())  # known up front, so the hub can show the run's conversation while it works
     state("running.json").write_text(json.dumps(
         {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
-         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid}))
+         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual}))
     ensure_path(cfg)
     env = dict(os.environ)
     if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
@@ -642,7 +680,7 @@ def run_project(cfg, acc, name, manual=False):
            "h5_after": after.get("h5"), "summary": str(res.get("result", ""))[:300],
            "cost": res.get("total_cost_usd", res.get("cost_usd")), "log": str(log),
            "session_id": res.get("session_id") or sid, "stopped": stopped,
-           "blocked": blocked(p)}
+           "manual": manual, "blocked": blocked(p)}
     append(state("runs.jsonl"), rec)
     state("running.json").unlink(missing_ok=True)
     lockf.close()
@@ -676,6 +714,9 @@ def status(host=None):
         save_config(cfg)
     samples, day = today_samples(t), t.date().isoformat()
     run = running()
+    if run and run.get("project") in cfg["projects"]:
+        run = {**run, "limits": run_limits(cfg, run, accs.get(run.get("account")), t),
+               **run_progress(cfg["projects"][run["project"]]["path"], run.get("started") or "")}
     projects = []
     for n, p in cfg["projects"].items():
         rt = runs(n, day)
