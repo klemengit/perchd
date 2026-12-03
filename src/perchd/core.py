@@ -195,15 +195,16 @@ def append(path, rec):
 _path_done = False
 
 
-def ensure_path(cfg):
-    """Make cswap and claude findable when perchd starts without the user's PATH (ssh, systemd).
+def ensure_path(cfg, full=False):
+    """Give perchd the user's PATH when it starts without it (ssh, systemd).
 
-    When one is missing, ask the user's interactive login shell for its PATH
-    (it includes ~/.bashrc additions such as mise) and append the folders not
-    yet on PATH; without an answer, add ~/.local/bin.
+    Ask the user's interactive login shell for its PATH (it includes ~/.bashrc
+    additions such as mise or ~/.cargo/bin) and append the folders not yet on
+    PATH; without an answer, add ~/.local/bin. Only when cswap or claude is
+    missing, unless `full` (a run: its tools, e.g. cargo or node, need it too).
     """
     global _path_done
-    if _path_done or all(shutil.which(cfg[k]) for k in ("cswap_cmd", "claude_cmd")):
+    if _path_done or not full and all(shutil.which(cfg[k]) for k in ("cswap_cmd", "claude_cmd")):
         return
     _path_done = True
     shell = os.environ.get("SHELL") or "/bin/bash"
@@ -710,7 +711,7 @@ def run_project(cfg, acc, name, manual=False, sync=""):
     state("running.json").write_text(json.dumps(
         {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
          "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual, "sync": sync}))
-    ensure_path(cfg)
+    ensure_path(cfg, full=True)
     env = dict(os.environ)
     if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
         shim = state("shim")
