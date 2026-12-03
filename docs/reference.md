@@ -200,6 +200,7 @@ question in the key bar: y yes · n (or Esc) no.
 | / | filter by name (fuzzy: `pchd` finds perchd) or path (Esc clears it) |
 | i | open the inbox screen (also a click on the inbox line) |
 | o | only closed folders (no live terminal) / all; combines with / |
+| a | only folders marked for autorun (hidden ones too) / all; combines with / |
 | 0 / 1-9 | all machines / only the n-th machine in hosts.toml (again: all); `@name` in the filter does the same |
 | m | mark for autorun (or unmark) |
 | x | forget a closed folder |

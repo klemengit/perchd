@@ -377,7 +377,8 @@ class HomeScreen(InboxRows, Screen):
     BINDINGS = [
         Binding("enter", "open", "open", priority=True), Binding("slash", "filter", "filter", key_display="/"),
         Binding("m", "app.mark", "mark"), Binding("x", "forget", "forget"), Binding("H", "hidden", "hidden"),
-        Binding("o", "only_closed", "only closed"), Binding("e", "app.project_form", "edit"),
+        Binding("o", "only_closed", "only closed"), Binding("a", "only_autorun", "only autorun"),
+        Binding("e", "app.project_form", "edit"),
         Binding("i", "inbox", "inbox"),
         Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
         Binding("l,right", "sessions", show=False),
@@ -406,7 +407,8 @@ class HomeScreen(InboxRows, Screen):
             k.append(("l ⏎", "open"))
         if ib:
             k += self.inbox_keys(ib)
-        k += [("i", "inbox"), ("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
+        k += [("i", "inbox"), ("/", "filter"), ("o", "all" if self.only_closed else "only closed"),
+              ("a", "all" if self.only_autorun else "only autorun")]
         if len(self.app.hosts) > 1:
             k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
         if self.query_text or self.query_one("#filter").display:
@@ -429,6 +431,7 @@ class HomeScreen(InboxRows, Screen):
     query_text = ""
     show_all = False
     only_closed = False
+    only_autorun = False
     machine = None  # hosts.toml name shown alone (number keys, or @name in the filter), None = all
     hidden = 0
     moved = False  # the user moved the cursor: refreshes keep it on its row, else it stays on the first project
@@ -521,7 +524,9 @@ class HomeScreen(InboxRows, Screen):
         for sp in app.folder_rows():
             if app.in_inbox(sp):
                 continue
-            if not sp["visible"] and not self.show_all:
+            if self.only_autorun and not app.marked(sp)[1]:
+                continue
+            if not sp["visible"] and not self.show_all and not self.only_autorun:
                 hidden += 1
                 continue
             run = sp.get("autorun")
@@ -559,7 +564,7 @@ class HomeScreen(InboxRows, Screen):
             t.scroll_to(y=0, animate=False)
         self.hidden = hidden
         extra = ([f"[bold {AMBER}]only {', '.join(machines) or 'no machine'} (0 shows all)[/]"]
-                 if machines is not None else []) + (["closed only"] if self.only_closed else [])
+                 if machines is not None else []) + (["closed only"] if self.only_closed else []) + (["autorun only"] if self.only_autorun else [])
         box = self.query_one("#projbox")
         box.border_title = " · ".join(extra)  # only while a filter is on
         box.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
@@ -604,6 +609,11 @@ class HomeScreen(InboxRows, Screen):
     def action_only_closed(self):
         """o: show only folders without a live terminal (combines with the text filter)."""
         self.only_closed = not self.only_closed
+        self.refresh_view()
+
+    def action_only_autorun(self):
+        """a: show only folders marked for autorun, hidden ones too (combines with the other filters)."""
+        self.only_autorun = not self.only_autorun
         self.refresh_view()
 
     def current(self):
@@ -1576,7 +1586,7 @@ class AutorunApp(App):
         if isinstance(home, HomeScreen):
             f = home.query_one("#filter", Input)
             f.value, f.display = "", False
-            home.query_text, home.moved, home.show_all, home.only_closed = "", False, False, False
+            home.query_text, home.moved, home.show_all, home.only_closed, home.only_autorun = "", False, False, False, False
             home.query_one(DataTable).focus()
             home.refresh_view()
         self._keybar()
