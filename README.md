@@ -98,7 +98,7 @@ weekly reset, window end), and its commits and current step. A run started by
 hand shows `by hand`
 on the home screen, and `by hand, past 05:00` once the window has closed.
 
-![A project's sessions: one live session waiting for an answer, past sessions with tokens and account, and the conversation preview](docs/img/project.png)
+![A project's sessions: a running autorun, one live session waiting for an answer, past sessions with tokens and account, the conversation preview, and the autorun strip with its limits and commits](docs/img/project.png)
 
 The inbox collects sessions from the folders in the `inbox` setting, for
 questions that do not belong to a project yet. A `→ name?` suggestion shows
@@ -203,7 +203,7 @@ reset, with the allowance per day, the sum so far (`Σ`) and the actual spend
 per day. `-` and `+` change the selected day (Day 1..7 of that account's week)
 on all machines.
 
-![The budget screen: daily allowances and spend for two accounts](docs/img/budget.png)
+![The budget screen: the allowance per day of each account's week, the allowance so far and the spend, for two accounts](docs/img/budget.png)
 
 The accounts screen (`c`) lists the cswap accounts on every machine. There you
 set aliases, enable or disable an account, add one (it runs

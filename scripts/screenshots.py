@@ -55,61 +55,60 @@ def sid(n):
 
 
 # ---------------------------------------------------------------- accounts and budget
-ACCOUNTS = [  # (email, alias, 5h %, 7d %, pace marker, spent today, cap today)
-    ("alice@example.com", "personal", 22, 41, 52, 3.1, 8.0),
-    ("alice.work@example.com", "work", 64, 58, 61, 7.4, 10.0),
+CURVE = [5, 5, 5, 5, 5, 25, 50]  # allowance per day of the account's own week, % of the weekly quota
+DAY_INDEX = 6  # today is day 6 of each account's weekly window (weekly reset in about 2 days)
+ACCOUNTS = [  # (email, alias, 5h %, 7d %, pace marker, spend per past day, spend today)
+    ("alice@example.com", "personal", 22, 41, 71, [3.1, 4.8, 2.2, 5.0, 3.4], 22.5),
+    ("alice.work@example.com", "work", 64, 52, 74, [4.6, 4.9, 4.4, 4.8, 4.7], 24.0),
 ]
 NUMBERS = {"local": ("1", "2"), "server1": ("2", "1"), "server2": ("1", "2")}  # cswap numbers differ per machine
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-CAPS = {"alice@example.com": {"Sat": 12.0, "Sun": 12.0},
-        "alice.work@example.com": {d: 10.0 for d in DAYS[:5]} | {"Sat": 4.0, "Sun": 4.0}}
-DAY_INDEX = 4  # today is day 4 of each weekly window
+RESET = NOW + timedelta(days=8 - DAY_INDEX, hours=1)  # the weekly reset of both accounts
 
 
-def cap(email, wd):
-    return CAPS[email].get(wd, 8.0)
+def allowed(day):
+    """Cumulative allowance up to and including day `day` (1..7)."""
+    return float(sum(CURVE[:day]))
 
 
 def accounts(host):
     out = []
-    wd = DAYS[NOW.weekday()]
-    for (email, alias, h5, d7, pace, spent, _), num in zip(ACCOUNTS, NUMBERS[host]):
-        c = cap(email, wd)
+    for (email, alias, h5, d7, pace, _, spent), num in zip(ACCOUNTS, NUMBERS[host]):
+        ok = d7 < allowed(DAY_INDEX)
         out.append({"number": num, "email": email, "alias": alias, "h5": h5, "d7": d7, "expected": pace,
-                    "h5_reset": ago(minutes=-130), "d7_reset": ago(days=-(8 - DAY_INDEX)),
-                    "disabled": False, "usage_status": "ok", "spend_today": spent, "cap": c, "weekday": wd,
-                    "day_index": DAY_INDEX, "eligible": True, "reason": None})
+                    "h5_reset": ago(minutes=-130), "d7_reset": RESET.isoformat(timespec="seconds"),
+                    "disabled": False, "usage_status": "ok", "spend_today": spent, "cap": CURVE[DAY_INDEX - 1],
+                    "allowed": allowed(DAY_INDEX), "weekday": DAYS[NOW.weekday()], "day_index": DAY_INDEX,
+                    "eligible": ok, "reason": None if ok else "weekly allowance so far reached"})
     return sorted(out, key=lambda a: int(a["number"]))
 
 
 def budget():
     out = []
-    spent = {"alice@example.com": [7.2, 6.8, 8.1], "alice.work@example.com": [9.6, 10.2, 8.8]}
-    for email, alias, _, d7, *_ in ACCOUNTS:
+    for email, alias, _, d7, _, past_spent, spent_today in ACCOUNTS:
         start = NOW.date() - timedelta(days=DAY_INDEX - 1)
         days = []
         for i in range(7):
             d = start + timedelta(days=i)
-            wd = DAYS[d.weekday()]
-            today = i == DAY_INDEX - 1
-            s = spent[email][i] if i < DAY_INDEX - 1 else (dict((a[0], a[5]) for a in ACCOUNTS)[email] if today else None)
-            days.append({"day": i + 1, "date": d.isoformat(), "weekday": wd, "cap": cap(email, wd),
-                         "today": today, "past": i < DAY_INDEX, "spent": s})
-        out.append({"number": "1", "email": email, "alias": alias, "days": days,
-                    "cap_sum": round(sum(x["cap"] for x in days), 2), "week_used": d7,
-                    "reset": ago(days=-(8 - DAY_INDEX))})
+            spent = past_spent[i] if i < DAY_INDEX - 1 else spent_today if i == DAY_INDEX - 1 else None
+            days.append({"day": i + 1, "date": d.isoformat(), "weekday": DAYS[d.weekday()], "cap": float(CURVE[i]),
+                         "allowed": allowed(i + 1), "today": i == DAY_INDEX - 1, "past": i < DAY_INDEX,
+                         "spent": spent})
+        out.append({"number": "1", "email": email, "alias": alias, "days": days, "cap_sum": float(sum(CURVE)),
+                    "week_used": d7, "allowed": allowed(DAY_INDEX), "reset": RESET.isoformat(timespec="seconds")})
     return out
 
 
-CONFIG = {"start_time": "17:00", "end_time": "07:00", "daily_cap_pct": 8.0, "max_5h_pct": 80.0,
-          "max_7d_pct": 95.0, "max_minutes": 45, "paused": False, "claude_cmd": "claude", "cswap_cmd": "cswap",
-          "timezone": "", "inbox": ["~/inbox"], "caps": CAPS}
+CONFIG = {"start_time": "17:00", "end_time": "07:00", "allowance_curve": CURVE, "allowance": {},
+          "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 45, "paused": False, "claude_cmd": "claude",
+          "cswap_cmd": "cswap", "timezone": "", "inbox": ["~/inbox"]}
 
 
-def project(name, path, prio, state, done, total, account="auto", blocked=None, last=None):
+def project(name, path, prio, state, done, total, account="auto", blocked=None, last=None, sync=""):
     return {"name": name, "path": path, "roadmap": "ROADMAP.md", "account": account, "priority": prio,
             "enabled": True, "paused": state == "paused", "archived": False, "marked": True, "state": state,
-            "blocked": blocked, "done": done, "total": total, "runs_today": 1 if last else 0, "last_run": last}
+            "blocked": blocked, "done": done, "total": total, "runs_today": 1 if last else 0, "last_run": last,
+            "sync": sync}
 
 
 def run(hours, summary, ok=True):
@@ -118,9 +117,10 @@ def run(hours, summary, ok=True):
 
 
 PROJECTS = {
-    "local": [project("web-app", f"{P}/web-app", 60, "ready", 7, 12,
+    "local": [project("web-app", f"{P}/web-app", 60, "running", 7, 12,
                       last=run(14, "Added input validation to the signup form; tests pass."))],
-    "server1": [project("sensor-firmware", f"{P}/sensor-firmware", 80, "running", 4, 9, account="alice.work@example.com",
+    "server1": [project("sensor-firmware", f"{P}/sensor-firmware", 80, "needs sync", 4, 9,
+                        account="alice.work@example.com", sync="local branch has diverged from origin",
                         last=run(20, "Ported the I2C driver to the new HAL.")),
                 project("data-pipeline", f"{P}/data-pipeline", 40, "done", 15, 15,
                         last=run(16, "Ticked the last roadmap item: nightly export to Parquet."))],
@@ -128,13 +128,22 @@ PROJECTS = {
 }
 
 
+RUN_SID = sid(60)
+RUNNING = {"local": {  # running.json of the scheduled run, plus what status() adds to it
+    "project": "web-app", "account": "alice@example.com", "started": (NOW - timedelta(minutes=95)).astimezone().isoformat(timespec="seconds"), "host": "local", "pid": 4242,
+    "session_id": RUN_SID, "manual": False, "sync": "",
+    "limits": {"d7": 41, "allowed": allowed(DAY_INDEX), "h5": 22, "max_5h": 80.0, "max_7d": 95.0,
+               "reset": RESET.astimezone().strftime("%a %H:%M"), "manual": False, "window_end": "07:00"},
+    "commits": 3, "last_ts": ago(minutes=12), "last": "Validate the signup form on the server side"}}
+
+
 def status(host):
-    window_min = ((17 * 60) - (NOW.astimezone().hour * 60 + NOW.astimezone().minute)) % 1440
+    run = RUNNING.get(host)
     return {"host": host, "now": NOW.isoformat(timespec="seconds"), "timer": True, "config": CONFIG,
-            "window": {"inside": False, "opens_in_min": window_min}, "accounts": accounts(host),
-            "projects": PROJECTS[host], "budget": budget(),
-            "running": None,
-            "decision": {"project": None, "reason": "outside window, starts 17:00"}, "samples": []}
+            "window": {"inside": True, "opens_in_min": 0}, "accounts": accounts(host),
+            "projects": PROJECTS[host], "budget": budget(), "running": run,
+            "decision": {"project": None, "reason": "web-app is running" if run else "already running web-app"},
+            "samples": []}
 
 
 # ---------------------------------------------------------------- live terminals (hc)
@@ -183,6 +192,7 @@ def past(n, title, prompt, when, tok, acct="1"):
 
 PAST = {
     f"{P}/web-app": [
+        past(60, "Validate the signup form", "You are running unattended. Continue this project.", ago(minutes=12), 275_000),
         past(11, "Fix the date format in CSV export", "Exported dates use the US format.", ago(hours=5), 184_000),
         past(12, "Speed up the product search query", "Search takes 3 s on the staging data.", ago(days=1), 362_000, "2"),
         past(13, "Write a README section on deployment", "Add deployment steps to the README.", ago(days=1, hours=6), 58_000),
@@ -253,7 +263,18 @@ async def fake_call(self, host, *args, timeout=15, stdin=None):
     return False, f"demo: perchd {' '.join(args)} is not faked"
 
 
+RUN_CONVERSATION = [
+    {"k": "user", "t": "You are running unattended. Continue this project: find its plan and do the next item."},
+    {"k": "tools", "t": "read 6 files · edited 3 files · ran 5 commands"},
+    {"k": "ai", "t": "Next roadmap item: input validation for the signup form.\n"
+                     "Added server-side checks for email and password length, with tests.\n"
+                     "Committed 3 changes; moving on to the rate limit for the login route.", "cut": False},
+]
+
+
 async def fake_conversation(self, machine, ref):
+    if ref == RUN_SID:
+        return {"id": ref, "file": "", "items": RUN_CONVERSATION}, None
     return {"id": ref, "file": "", "items": CONVERSATION}, None
 
 
