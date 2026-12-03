@@ -86,8 +86,8 @@ The home screen (above) lists project folders on all machines: live ones
 first (waiting for you, then working, then idle), then closed folders with a
 session in the last 14 days. Each group lists the folder with the newest
 session activity first. A folder is the git root of a terminal's working
-directory. At the top: each account's 7-day and 5-hour usage, the 7-day usage
-against the allowance so far, and the autorun window.
+directory. At the top: each account's 7-day and 5-hour usage, how much of its
+autorun allowance is left, and the autorun window.
 
 Open a folder with `l` to see its live and past sessions and a preview of the
 selected one. For a project marked for autorun, the bottom line shows its

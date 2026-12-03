@@ -118,19 +118,15 @@ class Overview(Static):
             t.append(f" {name:<22} ", f"bold {FG}")
             t.append("7d ", DIM).append_text(bar(a["d7"], 100, bw, a.get("expected"))).append(f" {a['d7'] or 0:>3.0f}%  ", FG)
             t.append("5h ", DIM).append_text(bar(a["h5"], 100, bw)).append(f" {a['h5'] or 0:>3.0f}%  ", FG)
+            # The allowance limits autorun only: a quiet note, not a warning.
             allowed, used = a.get("allowed", a["cap"]), a["d7"] or 0
-            t.append("so far ", DIM).append_text(bar(used, allowed, bw))
-            t.append(f" {used:.1f}/{allowed:g}%", FG)
-            if a.get("day_index") and w >= 110:
-                t.append(f" d{a['day_index']} {a.get('weekday', '')}", DIM)
-            t.append("  ")
+            t.append("autorun ", DIM)
             if a["eligible"]:
-                near = a["cap"] and allowed - used < 0.2 * a["cap"]
-                t.append("near allowance" if near else "ok", AMBER if near else TEAL)
+                t.append(f"{max(allowed - used, 0):.0f}% left", DIM)
             elif "allowance" in (a["reason"] or ""):
-                t.append("at allowance", RED)
+                t.append(f"waits (allowance {allowed:g}%)", DIM)
             else:
-                t.append(a["reason"] or "not eligible", AMBER)
+                t.append(a["reason"] or "waits", DIM)
             t.append("\n")
         c = st["config"]
         t.append(" autorun ", DIM).append(f"{c['start_time']}–{c['end_time']}  ", FG)
