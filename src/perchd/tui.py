@@ -43,7 +43,7 @@ from perchd import backend as hc
 from perchd import core, sessions
 from perchd.theme import THEME
 from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
-                        InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, live_text, tokens)
+                        InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, progress_text, tokens)
 
 
 HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
@@ -153,6 +153,12 @@ class Overview(Static):
         for h, why in app.host_problems():
             t.append("\n ").append(f"{h}: {why}", DIM)
         return t
+
+
+def past_end(app, h, run):
+    """The run window's end time on host `h` when a run started by hand is past it, else None."""
+    st = (app.data.get(h) or {}).get("status") or {}
+    return None if not run or not run.get("manual") or st.get("window", {}).get("inside", True) else st["config"]["end_time"]
 
 
 def inbox_cells(r, path_width):
@@ -455,7 +461,7 @@ class HomeScreen(InboxRows, Screen):
 
     def columns(self, width):
         """(key, title, width) with the name and path columns taking the spare room."""
-        fixed = [("machine", "machine", 8), ("live", "live", 18), ("seen", "seen", 7), ("today", "today", 6),
+        fixed = [("machine", "machine", 8), ("live", "live", 30), ("seen", "seen", 7), ("today", "today", 6),
                  ("prio", "priority", 11), ("autorun", "autorun", 10)]
         spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
         name = max(12, min(24, spare // 2))
@@ -537,7 +543,7 @@ class HomeScreen(InboxRows, Screen):
             gone = "forgotten" if sp.get("forgotten") else "closed"
             cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
                      Text(sp["machine"] or "local", dim or CYAN),
-                     self.live_cell(sp["agents"], run) if live else Text(gone, DIM),
+                     self.live_cell(sp["agents"], run, past_end(app, h, run)) if live else Text(gone, DIM),
                      Text("now" if live else ago(sp.get("seen")), DIM),
                      Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
                      (bar(p["priority"], 100, 6, color=MAGENTA).append(f" {p['priority']:>3}", FG)
@@ -566,14 +572,19 @@ class HomeScreen(InboxRows, Screen):
         self.query_one(KeyBar).sync()
 
     @staticmethod
-    def live_cell(agents, run):
-        """Live column: the hc agents, with a running autorun as a working session ("● autorun")."""
+    def live_cell(agents, run, past=None):
+        """Live column: the hc agents, with a running autorun as a working session ("● autorun").
+
+        A run started by hand gets "by hand", or "by hand, past 05:00" when `past` (the window end) is set.
+        """
         if not run:
             return live_text(agents) if agents else Text("shell only", DIM)
         wait = [a for a in agents or [] if a["state"] == "waiting"]
         rest = [a for a in agents or [] if a["state"] != "waiting"]
         t = live_text(wait).append("  ") if wait else Text()
         t.append(f"{LIVE_GLYPH['working']} ", LIVE_COLOR["working"]).append("autorun", FG)
+        if run.get("manual"):
+            t.append(f" by hand, past {past}" if past else " by hand", DIM)
         return t.append("  ").append_text(live_text(rest)) if rest else t
 
     def space(self):
@@ -829,6 +840,7 @@ class ProjectScreen(Screen):
         self.key = key
         self.rows: list[dict] = []
         self.previews: dict = {}
+        self.steps: dict = {}  # session id -> first line of the run's last reply
 
     def compose(self) -> ComposeResult:
         yield Static(id="crumb", classes="top")
@@ -930,6 +942,8 @@ class ProjectScreen(Screen):
             run = {**run, "session_id": cands[0]["id"]} if cands else run
         if run and run.get("session_id"):
             what = Text("working", FG).append(f" · started {(run.get('started') or '')[11:16]}", DIM)
+            if run.get("commits"):
+                what.append(f" · {run['commits']} commits", DIM)
             ps = next((s for s in past or [] if s["id"] == run["session_id"]), None)  # its transcript so far
             t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), what,
                       Text(tokens(ps["tokens"]), FG) if ps else Text("-", DIM),
@@ -983,7 +997,15 @@ class ProjectScreen(Screen):
         if lr:
             ok = lr["exit"] == 0
             t.append("   last run ", DIM).append(f"{ago(lr['end'])} ago ", DIM).append("✓ " if ok else "✕ ", TEAL if ok else RED)
+            t.append(core.end_reason(lr), TEAL if core.end_reason(lr) == "finished" else AMBER).append(" · ", DIM)
             t.append((lr.get("summary") or "").replace("\n", " "), DIM)
+        run = self.app.autorun_of(self.sp)
+        if run:
+            if run.get("limits"):
+                t.append("\n ").append_text(limits_text(run["limits"]))
+            pt = progress_text(run, self.steps.get(run.get("session_id")))
+            if pt:
+                t.append("\n ").append_text(pt)
         self.query_one("#strip", Static).update(t)
 
     def selected(self):
@@ -1039,6 +1061,10 @@ class ProjectScreen(Screen):
             else:
                 ref = r["live"]["session_id"] if "live" in r else r["run"]["session_id"] if "run" in r else r["past"]["file"]
                 res, err = await self.app.conversation(self.sp["machine"], ref)
+                if res and "run" in r:  # the run's current step: first line of its last reply
+                    last = next((x["t"] for x in reversed(res["items"]) if x["k"] not in ("user", "tools") and x["t"].strip()), "")
+                    self.steps[r["run"]["session_id"]] = last.strip().split("\n")[0]
+                    self.render_strip(*self.current())
                 out = (conv_text(res["items"], plain) if res else
                        Text("no output yet", DIM) if "run" in r and "not found" in err else Text(err[-300:], RED))
         except hc.BackendError as e:
@@ -1213,7 +1239,7 @@ class AutorunApp(App):
     #sessions { height: 2fr; }
     #preview { height: 3fr; border: round $tn-border; padding: 0 1; background: $tn-bg;
         border-title-color: $tn-blue; }
-    #strip { height: 1; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
+    #strip { height: auto; max-height: 3; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
     #hint { height: 1; }
     LogScreen, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }

@@ -37,6 +37,35 @@ def level(frac):
     return BLUE if frac < 0.7 else AMBER if frac < 0.9 else RED
 
 
+def limits_text(lim):
+    """One line: who started a run and what stops it, values coloured by level ('by hand · allowance 34/50 · ...')."""
+    t = Text()
+    if "manual" in lim:
+        t.append("by hand" if lim["manual"] else "scheduled", FG)
+    parts = [("allowance", lim["d7"], lim["allowed"]), ("5h", lim["h5"], lim["max_5h"])]
+    if lim["d7"] >= 0.7 * lim["max_7d"]:
+        parts.append(("7d", lim["d7"], lim["max_7d"]))
+    for name, v, mx in parts:
+        t.append(" · " if t else "", DIM).append(f"{name} ", DIM).append(f"{v:.0f}/{mx:g}", level(v / mx if mx else 1))
+    if lim.get("reset"):
+        t.append(" · ", DIM).append(f"stops before reset {lim['reset']}", DIM)
+    if lim.get("window_end"):
+        t.append(" · ", DIM).append(f"window ends {lim['window_end']}", DIM)
+    return t
+
+
+def progress_text(run, step=None):
+    """'31 commits · last 03:54 Merge ...' of a running run, then its current step (first line) when known."""
+    t = Text()
+    if run.get("commits"):
+        n = run["commits"]
+        t.append(f"{n} commit{'s' if n != 1 else ''}", FG).append(" · last ", DIM)
+        t.append(run["last_ts"][11:16] + " ", DIM).append(run.get("last") or "", FG_DARK)
+    if step:
+        t.append("  ·  " if t else "", DIM).append("now: ", DIM).append(step, FG_DARK)
+    return t
+
+
 def bar(value, maxv, width, marker=None, color=None):
     """A thin bar: track in bg_highlight, fill coloured by level (or `color`), pace marker in fg_dark."""
     frac = 0.0 if value is None else min(max(value / maxv, 0.0), 1.0)
