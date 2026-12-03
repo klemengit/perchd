@@ -380,7 +380,9 @@ recorded as `stopped` in the run record:
 - `cap`: the account's 7-day % reached its allowance so far;
 - `5h limit` or `7d limit`: above `max_5h_pct` or `max_7d_pct`;
 - `window end`: the run window closed (not for `perchd run-now`);
-- `weekly reset`: the account's weekly reset passed.
+- `weekly reset`: the account's weekly reset passed;
+- `stopped by hand`: `perchd stop-run [NAME]` asked it to stop. The run checks
+  for that request every 5 s; `stop-run` waits until the run has ended.
 
 `stopped` is null when the run ended by itself. The record also has `manual`
 (true for `run-now`). The hub and `perchd log` show the end reason: `stopped`

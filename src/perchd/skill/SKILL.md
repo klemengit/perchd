@@ -51,7 +51,7 @@ for a server). Act only when the person asks.
    commits, current step, note) and the last run.
 4. **Why did it stop, why is it blocked.** `perchd show NAME` gives the end
    reason (`allowance`, `5h limit`, `7d limit`, `window end`, `weekly reset`,
-   `blocked`, `finished`, `time limit`, `killed`, `failed`), the result text
+   `stopped by hand`, `blocked`, `finished`, `time limit`, `killed`, `failed`), the result text
    and the full BLOCKED text. "needs sync" means the git copy is not clean or
    has diverged: look at `git status` and `git log HEAD...@{u}` in the
    project, merge, rebase or reset as fits (ask first when work could be
@@ -61,9 +61,11 @@ for a server). Act only when the person asks.
 6. **After a run.** In the repo: `git log origin/main..main` and the
    project's checks. Pull, merge or push only when the person says so.
    Autorun never pushes.
-7. **Stop a run.** No command does it (`perchd stop` only ends the hub).
-   `perchd set project NAME paused true` keeps it from starting again. Ending
-   a run in progress means killing its process group: ask the person first.
+7. **Stop a run.** `perchd stop-run [NAME]` stops the running run within
+   seconds; its end reason is `stopped by hand`. Uncommitted edits stay in
+   the project, so the next run sees "needs sync" until they are committed or
+   discarded. `perchd set project NAME paused true` keeps it from starting
+   again.
 
 ## Commands
 

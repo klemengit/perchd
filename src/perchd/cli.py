@@ -417,6 +417,8 @@ def main():
     tui.add_argument("--resident", action="store_true",
                      help="popup that stays running: q and Enter after acting hide it (herdr app peek)")
     sub.add_parser("stop", help="end the resident hub (terminals labelled perchd.hub=1)")
+    sr = sub.add_parser("stop-run", help="stop the running autorun run (its record says \"stopped by hand\")")
+    sr.add_argument("name", nargs="?", help="only if this project is the one running")
     args = ap.parse_args()
     if args.cmd is None:
         args.cmd = "tui"
@@ -539,5 +541,7 @@ def main():
         from perchd.tui import run
 
         run(popup=args.popup, client=args.client, resident=args.resident)
+    elif args.cmd == "stop-run":
+        print(core.stop_run(args.name))
     elif args.cmd == "stop":
         cmd_stop()

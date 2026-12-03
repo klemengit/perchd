@@ -638,6 +638,22 @@ def stop_reason(cfg, email, acc, a, manual=False):
     return None
 
 
+def stop_run(name=None, wait=90):
+    """Ask the running run (of project `name`, if given) to stop; wait until it has ended. Returns a message."""
+    run = running()
+    if not run:
+        return "no run is going"
+    if name and run.get("project") != name:
+        return f"the running run is {run.get('project')}, not {name}"
+    state("stop_request").write_text(now(load_config()).isoformat(timespec="seconds"))
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if not running():
+            return f"stopped {run.get('project')}"
+        time.sleep(1)
+    return f"asked {run.get('project')} to stop; it has not ended yet (an older perchd checks only every {WATCH_S // 60} min)"
+
+
 def end_reason(rec):
     """Why a run record ended: `stopped` ("cap" shows as "allowance"), else blocked, else from the exit code."""
     if rec.get("stopped"):
@@ -707,6 +723,7 @@ def run_project(cfg, acc, name, manual=False, sync="", note=""):
         fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return print("already running")
+    state("stop_request").unlink(missing_ok=True)
     start = now(cfg)
     sid = str(uuid.uuid4())  # known up front, so the hub can show the run's conversation while it works
     state("running.json").write_text(json.dumps(
@@ -731,16 +748,21 @@ def run_project(cfg, acc, name, manual=False, sync="", note=""):
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out, open(log.with_suffix(".err"), "w") as err:
         proc = subprocess.Popen(cmd, cwd=p["path"], env=env, stdout=out, stderr=err, start_new_session=True)
-        stopped = None
-        while True:
+        stopped, checked = None, time.monotonic()
+        while True:  # every few seconds a stop request (stop-run), every WATCH_S the usage
             try:
-                code = proc.wait(timeout=WATCH_S)
+                code = proc.wait(timeout=5)
                 break
             except subprocess.TimeoutExpired:
-                stopped = stop_reason(cfg, email, acc, sample(cfg, force=True).get(email), manual)
+                if state("stop_request").exists():
+                    stopped = "stopped by hand"
+                elif time.monotonic() - checked >= WATCH_S:
+                    checked = time.monotonic()
+                    stopped = stop_reason(cfg, email, acc, sample(cfg, force=True).get(email), manual)
                 if stopped:
                     code = _kill(proc)
                     break
+    state("stop_request").unlink(missing_ok=True)
     after = sample(cfg, force=True).get(email, {})
     res = _parse_result(log.read_text())
     rec = {"project": name, "account": email, "account_number": num, "start": start.isoformat(timespec="seconds"),
