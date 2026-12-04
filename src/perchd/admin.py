@@ -14,7 +14,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import DataTable, Static
 
-from perchd.ui import (AMBER, CYAN, DIM, FG, GREEN, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InlinePrompt, InputScreen, Table,
+from perchd.ui import (AMBER, CYAN, DIM, FG, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InlinePrompt, InputScreen, Table,
                         KeyBar, PickHostScreen, ago, bar, crumb)
 
 
@@ -65,14 +65,15 @@ class BudgetPanel(Widget, can_focus=True):
             if d["spent"] is None:
                 line.append("no data" if d.get("past") else "plan", DIM)
             else:
-                col = RED if d["spent"] > d["cap"] else AMBER if d["spent"] > 0.9 * d["cap"] else GREEN
-                line.append(f"spent {d['spent']:.1f}%", col)
+                line.append(f"spent {d['spent']:.1f}%", FG)
+                if d["spent"] > d["cap"]:
+                    line.append("  autorun held", DIM)
             if d["today"]:
                 line.stylize(f"on {TRACK}")
             if sel:
                 line.stylize(f"on {SELECTION}")
             t.append_text(line.append("\n"))
-        t.append("\nallowances sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", FG)
+        t.append("\nautorun allowances sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", FG)
         if b["cap_sum"] > 100:
             t.append("  (max 7-day % still applies)", DIM)
         t.append("\nused ", DIM).append(f"{b['week_used']}%", FG)
@@ -93,7 +94,7 @@ class BudgetScreen(Screen):
             ("this row", [("- +", "allowance -1/+1 %")]), ("more", [("q", "close the hub")])]
 
     def compose(self) -> ComposeResult:
-        yield Static(crumb("projects", "budget", right="allowance per day of each account's week, % of its weekly quota, unused carries forward; all hosts"),
+        yield Static(crumb("projects", "budget", right="autorun only: it waits once Σ is used; your own sessions are not limited"),
                      classes="top")
         with Horizontal(id="budgets"):
             seen = set()  # each account once, by email, from the first host that has it
