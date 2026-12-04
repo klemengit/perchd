@@ -2097,11 +2097,14 @@ class AutorunApp(App):
             acc = self.acc_number(h, str(p["account"]))  # the pinned email -> this machine's number
             if acc is None:
                 self.notify(f"account {p['account']} is not on {h}; starting plain claude", severity="warning")
-        args = ["--resume", resume["id"]] if resume else []
         f = self.mem["folders"].get(key) or {}
         conf = ((self.data.get(host_of(f.get("machine"))) or {}).get("status") or {}).get("config") or {}
+        # the project's claude_args (default --dangerously-skip-permissions), so the mode never
+        # depends on that host's settings.json or on the mode a resumed session last had
+        flags = (p or {}).get("claude_args") or core.PROJECT_DEFAULTS["claude_args"]
+        args = [*flags, *(["--resume", resume["id"]] if resume else [])]
         if acc:
-            return [conf.get("cswap_cmd") or "cswap", "run", acc, "--share-history", *(["--", *args] if args else [])]
+            return [conf.get("cswap_cmd") or "cswap", "run", acc, "--share-history", "--", *args]
         return [conf.get("claude_cmd") or "claude", *args]
 
     def edit_note(self, sid, then):
