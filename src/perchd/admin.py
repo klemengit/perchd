@@ -52,7 +52,7 @@ class BudgetPanel(Widget, can_focus=True):
         self.refresh()
 
     def render(self):
-        b, w = self.b, max(6, self.content_size.width - 44)
+        b, w = self.b, max(6, self.content_size.width - 58)  # 14 more for "  autorun held"
         scale = max(20.0, max(d["cap"] for d in b["days"]))
         t = Text()
         for i, d in enumerate(b["days"]):
