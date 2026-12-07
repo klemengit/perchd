@@ -183,6 +183,16 @@ def folder_key(machine, path):
     return f"{machine or 'local'}:{path}"
 
 
+# Terminals that only host a client UI (an hc-tui popup, the resident perchd hub): not part of any project.
+UI_LABELS = {"hc-tui.popup": "1", "perchd.hub": "1"}
+
+
+def is_ui_terminal(t):
+    """True for a terminal that hosts a client UI, such as the hub's own hc-tui popup."""
+    labels = t.get("labels") or {}
+    return any(labels.get(k) == v for k, v in UI_LABELS.items())
+
+
 def folders_of(snap, root_of):
     """Live project folders on every machine: [{key, machine, path, name, agents, shells (addresses of terminals without an agent), terminals, spaces}].
 
@@ -194,7 +204,7 @@ def folders_of(snap, root_of):
     """
     groups = {}
     for t in snap.get("terminals", []):
-        if t.get("state") == "finished":
+        if t.get("state") == "finished" or is_ui_terminal(t):
             continue
         machine = hcdoc.machine_of(t["address"])
         cwd = term_cwd(t)
