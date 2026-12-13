@@ -1547,9 +1547,14 @@ class AutorunApp(App):
 
         Visible: live, or active in the last RECENT_DAYS days and not
         forgotten since. A home folder only with a Claude session there (live,
-        or a recent transcript), since shells start in ~.
+        or a recent transcript), since shells start in ~. A folder marked for
+        autorun is always visible, also when only unattended runs worked there.
         """
         out = []
+        for h, d in self.data.items():
+            for p in (d.get("status") or {}).get("projects", []):
+                if p.get("marked", True) and not p.get("archived"):
+                    self.entry(None if h == "local" else h, p["path"])
         cutoff = datetime.now(timezone.utc).timestamp() - self.RECENT_DAYS * 86400
         for key, f in self.mem["folders"].items():
             live = self.live.get(key)
@@ -1560,6 +1565,7 @@ class AutorunApp(App):
                 vis = (_ts(seen) >= cutoff and not (f.get("forgotten") and _ts(f["forgotten"]) >= _ts(seen))
                        and (bool(f.get("last_activity")) or not hc.is_home(f["path"])))
             run = self.autorun_of(f)
+            vis = vis or self.marked(f)[1] is not None
             out.append({**f, "seen": seen, "visible": vis or bool(run), "agents": live["agents"] if live else None,
                         "autorun": run, "forgotten": None if live or vis or run else f.get("forgotten")})
 
