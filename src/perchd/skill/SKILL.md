@@ -57,7 +57,10 @@ for a server). Act only when the person asks.
    project, merge, rebase or reset as fits (ask first when work could be
    lost). The next tick checks again.
 5. **Approve and continue.** The person answers the BLOCKED questions, then
-   `perchd unblock NAME` and `perchd run-now NAME --note "<the decision>"`.
+   `perchd answer NAME --note "<the decision>"`. It keeps the note for the
+   project's next run (the BLOCKED text goes with it), unblocks and asks for
+   a run now; a refused start (allowance, limits, another run) no longer loses
+   the note. `perchd show NAME` shows a note still waiting.
 6. **After a run.** In the repo: `git log origin/main..main` and the
    project's checks. Pull, merge or push only when the person says so.
    Autorun never pushes.
@@ -164,6 +167,7 @@ Autorun (scheduling of marked projects), on the project's machine:
 | `perchd remove NAME` | forget a marked project |
 | `perchd unblock NAME` | delete the project's `.perchd/BLOCKED` and its "needs sync" mark |
 | `perchd show NAME [--json]` | one project's whole state: config, BLOCKED text, needs-sync reason, running run, last run with its result |
+| `perchd answer NAME --note TEXT` | answer a blocked project: keep the note (with the BLOCKED text) for its next run, unblock, ask for a run now |
 | `perchd run-now NAME [--note TEXT]` | start one run now (ignores the window, not the allowance or limits); the note is put before this run's prompt only |
 | `perchd log NAME` | output of the last run |
 | `perchd tick [--dry-run]` | what the timer runs; `--dry-run` prints the decision only |

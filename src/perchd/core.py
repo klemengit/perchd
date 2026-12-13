@@ -408,6 +408,50 @@ def mark_sync(name, reason=None):
     state("needs_sync.json").write_text(json.dumps(d))
 
 
+def unblock(name):
+    """Delete the BLOCKED files of project `name` and its needs-sync mark (KeyError when unknown)."""
+    p = load_config()["projects"][name]
+    for f in BLOCKED_FILES:
+        (Path(p["path"]) / f).unlink(missing_ok=True)
+    mark_sync(name)
+
+
+def _notes(f=None):
+    """Return the stored answers {project: text} read from file `f` (default: the state file)."""
+    try:
+        return json.loads((f or state("pending_notes.json")).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _edit_notes(change):
+    """Apply `change(dict)` to the stored answers under a lock and write the file atomically."""
+    with open(state("pending_notes.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        d = _notes()
+        out = change(d)
+        f = state("pending_notes.json")
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(json.dumps(d))
+        os.replace(tmp, f)
+    return out
+
+
+def pending_note(name):
+    """The answer stored for the next run of `name`, or None."""
+    return _notes().get(name)
+
+
+def store_note(name, text):
+    """Keep `text` for the next run of `name`, after an answer still waiting there (nothing is lost)."""
+    _edit_notes(lambda d: d.__setitem__(name, d[name] + "\n\n" + text if d.get(name) else text))
+
+
+def take_note(name):
+    """Remove and return the stored answer of `name` ('' if none)."""
+    return _edit_notes(lambda d: d.pop(name, "")) or ""
+
+
 def runs(project=None, day=None):
     """Return recorded runs, optionally filtered by project and start date (accounts by email)."""
     n2e = num2email()
@@ -715,14 +759,27 @@ def run_project(cfg, acc, name, manual=False, sync="", note=""):
 
     Every WATCH_S seconds a watchdog samples usage and stops the run (`stopped`
     in the record) when `stop_reason` gives a reason. `note` is a one-off
-    instruction for this run, put before the prompt and kept in the record.
+    instruction for this run, put before the prompt and kept in the record;
+    the answer stored for `name` (`store_note`) goes in first, once the run has the lock.
     """
-    p, num, email = cfg["projects"][name], acc["number"], acc["email"]  # the cswap number only for `cswap run`
     lockf = open(state("run.lock"), "a")
     try:
         fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return print("already running")
+    stored = take_note(name)  # an answer written from now on stays for the run after this one
+    started = []
+    try:
+        return _run_locked(cfg, acc, name, manual, sync, "\n\n".join(filter(None, [stored, note])), lockf, started)
+    except BaseException:
+        if stored and not started:  # claude did not start: keep the answer
+            store_note(name, stored)
+        raise
+
+
+def _run_locked(cfg, acc, name, manual, sync, note, lockf, started):
+    """The part of `run_project` after the lock and the stored answer are taken; `started` gets an item once claude runs."""
+    p, num, email = cfg["projects"][name], acc["number"], acc["email"]  # the cswap number only for `cswap run`
     state("stop_request").unlink(missing_ok=True)
     start = now(cfg)
     sid = str(uuid.uuid4())  # known up front, so the hub can show the run's conversation while it works
@@ -748,6 +805,7 @@ def run_project(cfg, acc, name, manual=False, sync="", note=""):
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out, open(log.with_suffix(".err"), "w") as err:
         proc = subprocess.Popen(cmd, cwd=p["path"], env=env, stdout=out, stderr=err, start_new_session=True)
+        started.append(proc)
         stopped, checked = None, time.monotonic()
         while True:  # every few seconds a stop request (stop-run), every WATCH_S the usage
             try:
@@ -887,5 +945,5 @@ def show(name):
                        "marked": p.get("marked", True), "archived": p.get("archived", False),
                        "prompt": "custom" if prompt else "default"},
             "progress": {"done": done, "total": total},
-            "blocked": blocked(p), "needs_sync": sync[name]["reason"] if name in sync else None,
+            "blocked": blocked(p), "pending_note": pending_note(name), "needs_sync": sync[name]["reason"] if name in sync else None,
             "running": cur, "last_run": last, "runs_today": len(runs(name, t.date().isoformat()))}

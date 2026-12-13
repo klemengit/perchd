@@ -273,6 +273,7 @@ example.
 ```bash
 perchd show NAME [--json]            # config, BLOCKED text, needs-sync reason, running run, last run and its result
 perchd run-now NAME --note "TEXT"    # start a run now; the note goes before this run's prompt only
+perchd answer NAME --note "TEXT"     # answer a blocked project: the note is kept for its next run, then unblock + run now
 ```
 
 `perchd deploy HOST` also reinstalls the agent skill on HOST and on this

@@ -89,6 +89,8 @@ def format_show(d):
                f"  prompt {c['prompt']}  flags {', '.join(flags)}")
     if d["blocked"]:
         out.append("BLOCKED:\n" + _indent(d["blocked"], 2))
+    if d.get("pending_note"):
+        out.append("pending note (goes before the next run):\n" + _indent(d["pending_note"], 2))
     if d["needs_sync"]:
         out.append(f"needs sync: {d['needs_sync']}")
     r = d["running"]
@@ -126,6 +128,36 @@ def cmd_show(name, as_json):
     except KeyError:
         sys.exit(f"unknown project {name}; projects here: {', '.join(core.load_config()['projects']) or '(none)'}")
     print(json.dumps(d) if as_json else format_show(d))
+
+
+def unknown_project(name):
+    """Exit with the unknown-project message when `name` is not a project here."""
+    projects = core.load_config()["projects"]
+    if name not in projects:
+        sys.exit(f"unknown project {name}; projects here: {', '.join(projects) or '(none)'}")
+
+
+def run_now(name, note=None):
+    """Start `perchd tick --project NAME` in the background (what run-now does)."""
+    unknown_project(name)
+    subprocess.Popen([sys.executable, "-m", "perchd", "tick", "--project", name, *(["--note", note] if note else [])],
+                     start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(f"started {name} in background")
+
+
+def cmd_answer(name, note):
+    """Answer a blocked project: store the note, unblock it, ask for a run now."""
+    unknown_project(name)
+    if not (note or "").strip():
+        sys.exit("the note is empty")
+    question = core.blocked(core.load_config()["projects"][name])
+    if question is None:
+        sys.exit(f"{name} is not blocked (no .perchd/BLOCKED); nothing stored")
+    core.store_note(name, f"You asked: {question}\nAnswer from the user: {note.strip()}")
+    core.unblock(name)
+    run_now(name)
+    print("The answer is kept for the next run, and perchd was asked to start it now (it starts when the limits allow).")
 
 
 def skill_text():
@@ -395,6 +427,9 @@ def main():
     sub.add_parser("add-account")
     for c in ("remove", "unblock", "log"):
         sub.add_parser(c).add_argument("name")
+    an = sub.add_parser("answer", help="answer the BLOCKED question: keep the note for the next run, unblock, start a run")
+    an.add_argument("name")
+    an.add_argument("--note", required=True, help="the answer (put before the next run's prompt)")
     rn = sub.add_parser("run-now", help="start one run of a project now, in the background")
     rn.add_argument("name")
     rn.add_argument("--note", help="a one-off instruction for this run only (put before the prompt)")
@@ -505,19 +540,13 @@ def main():
         cfg = core.load_config()
         cfg["projects"].pop(args.name, None)
         core.save_config(cfg)
+        core.take_note(args.name)
     elif args.cmd == "unblock":
-        p = core.load_config()["projects"][args.name]
-        for f in core.BLOCKED_FILES:
-            (Path(p["path"]) / f).unlink(missing_ok=True)
-        core.mark_sync(args.name)
+        core.unblock(args.name)
+    elif args.cmd == "answer":
+        cmd_answer(args.name, args.note)
     elif args.cmd == "run-now":
-        if args.name not in core.load_config()["projects"]:
-            sys.exit(f"unknown project {args.name}; projects here: {', '.join(core.load_config()['projects']) or '(none)'}")
-        subprocess.Popen([sys.executable, "-m", "perchd", "tick", "--project", args.name,
-                          *(["--note", args.note] if args.note else [])],
-                         start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print(f"started {args.name} in background")
+        run_now(args.name, args.note)
     elif args.cmd == "show":
         cmd_show(args.name, args.json)
     elif args.cmd == "log":
