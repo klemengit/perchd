@@ -45,8 +45,10 @@ for a server). Act only when the person asks.
    (`perchd deploy HOST --timer`, see below).
 2. **Start it now.** `perchd run-now NAME [--note "TEXT"]`. The note is an
    extra instruction for this run only. It ignores the run window, not the
-   allowance, the 5h/7d limits or the weekly reset: a refused start shows in
-   `perchd status`.
+   allowance, the 5h/7d limits or the weekly reset. A refused start prints
+   `not started: REASON` on stderr and exits 1; nothing is started and the note
+   is not kept (use `perchd answer` for a blocked project). Accepted: "started
+   NAME in background" (the git sync is checked in that run, which can still stop it).
 3. **How is it doing.** `perchd show NAME`: state, the running run (limits,
    commits, current step, note) and the last run.
 4. **Why did it stop, why is it blocked.** `perchd show NAME` gives the end
@@ -59,8 +61,8 @@ for a server). Act only when the person asks.
 5. **Approve and continue.** The person answers the BLOCKED questions, then
    `perchd answer NAME --note "<the decision>"`. It keeps the note for the
    project's next run (the BLOCKED text goes with it), unblocks and asks for
-   a run now; a refused start (allowance, limits, another run) no longer loses
-   the note. `perchd show NAME` shows a note still waiting.
+   a run now. Always exit 0; the last line says "The answer is kept; the run is
+   starting." or "The answer is kept for the next run. Not started now: REASON." `perchd show NAME` shows a note still waiting.
 6. **After a run.** In the repo: `git log origin/main..main` and the
    project's checks. Pull, merge or push only when the person says so.
    Autorun never pushes.
@@ -168,7 +170,7 @@ Autorun (scheduling of marked projects), on the project's machine:
 | `perchd unblock NAME` | delete the project's `.perchd/BLOCKED` and its "needs sync" mark |
 | `perchd show NAME [--json]` | one project's whole state: config, BLOCKED text, needs-sync reason, running run, last run with its result |
 | `perchd answer NAME --note TEXT` | answer a blocked project: keep the note (with the BLOCKED text) for its next run, unblock, ask for a run now |
-| `perchd run-now NAME [--note TEXT]` | start one run now (ignores the window, not the allowance or limits); the note is put before this run's prompt only |
+| `perchd run-now NAME [--note TEXT]` | start one run now (ignores the window, not the allowance or limits; refused: `not started: REASON`, exit 1); the note is put before this run's prompt only |
 | `perchd log NAME` | output of the last run |
 | `perchd tick [--dry-run]` | what the timer runs; `--dry-run` prints the decision only |
 

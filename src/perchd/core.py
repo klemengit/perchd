@@ -648,6 +648,26 @@ def decide(cfg, accs, now, only=None, ignore_window=False, exclude=()):
     return None, None, why or "waiting: pinned account not eligible"
 
 
+def can_start(name):
+    """Decide now whether `perchd tick --project NAME` would start a run: (ok, reason).
+
+    Same decision as the tick (fresh usage, window ignored). The git sync is not
+    checked here (it needs the network). A refusal for no eligible account names
+    the reasons of the accounts. `decide` and its status `decision` stay as they are.
+    """
+    cfg = load_config()
+    accs = sample(cfg, force=True)
+    acc, proj, why = decide(cfg, accs, now(cfg), name, True)
+    if proj:
+        return True, why
+    if why.startswith("no eligible account"):
+        reasons = sorted({a["reason"] for a in account_info(cfg, accs, today_samples(now(cfg)), now(cfg).date(), now(cfg))
+                          if a["reason"]})
+        if reasons:
+            why = f"no eligible account ({', '.join(reasons)})"
+    return False, why
+
+
 # ---------------------------------------------------------------- runner
 def _parse_result(text):
     """Return the last JSON object line in claude's output (cswap may print first)."""

@@ -137,17 +137,28 @@ def unknown_project(name):
         sys.exit(f"unknown project {name}; projects here: {', '.join(projects) or '(none)'}")
 
 
-def run_now(name, note=None):
-    """Start `perchd tick --project NAME` in the background (what run-now does)."""
+def run_now(name, note=None, quiet=False):
+    """Start `perchd tick --project NAME` in the background unless the tick would refuse; return (ok, reason).
+
+    A refusal prints `not started: REASON` to stderr and exits 1 (unless `quiet`).
+    """
     unknown_project(name)
+    ok, why = core.can_start(name)
+    if not ok:
+        if quiet:
+            return False, why
+        sys.exit(f"not started: {why}")
     subprocess.Popen([sys.executable, "-m", "perchd", "tick", "--project", name, *(["--note", note] if note else [])],
                      start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(f"started {name} in background")
+    if not quiet:
+        print(f"starting {name}; its git copy is checked first" if name in core.needs_sync()
+              else f"started {name} in background")
+    return True, why
 
 
 def cmd_answer(name, note):
-    """Answer a blocked project: store the note, unblock it, ask for a run now."""
+    """Answer a blocked project: store the note, unblock it, start a run if the tick would."""
     unknown_project(name)
     if not (note or "").strip():
         sys.exit("the note is empty")
@@ -156,8 +167,9 @@ def cmd_answer(name, note):
         sys.exit(f"{name} is not blocked (no .perchd/BLOCKED); nothing stored")
     core.store_note(name, f"You asked: {question}\nAnswer from the user: {note.strip()}")
     core.unblock(name)
-    run_now(name)
-    print("The answer is kept for the next run, and perchd was asked to start it now (it starts when the limits allow).")
+    ok, why = run_now(name, quiet=True)
+    print("The answer is kept; the run is starting." if ok
+          else f"The answer is kept for the next run. Not started now: {why}.")
 
 
 def skill_text():

@@ -424,6 +424,17 @@ run from the user: TEXT" before the prompt. The note is not kept in the
 config. It is passed to the background `tick --project` as a hidden `--note`
 argument and stored as `note` in `running.json` and in the run record.
 
+Before it spawns that tick, `run-now` makes the tick's decision itself (fresh usage, run window
+ignored). A refusal prints `not started: REASON` to stderr and exits 1. The git sync is checked
+in the background run, so it can still stop that run.
+
+`perchd answer NAME --note "TEXT"` is for a blocked project. It stores "You asked: BLOCKED text /
+Answer from the user: TEXT" in `pending_notes.json` in the state folder, removes the BLOCKED files
+and the needs-sync mark (as `unblock`), and starts a run when the same decision accepts. Its
+exit code is 0 in both cases. The stored text goes before the prompt (and before a `--note`) of the next
+run that really starts, is then removed, and is in that run's `note`. `perchd show` prints it as
+`pending_note`; `perchd remove` deletes it.
+
 To remove an autorun project by hand: `perchd remove NAME` on its machine.
 
 ## Caps
