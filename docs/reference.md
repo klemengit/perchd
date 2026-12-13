@@ -357,7 +357,10 @@ AGENTS.md, AUTORUN.md, a roadmap or plan file, open issues, OpenSpec changes)
 and works through it step by step, with a local commit per step. When a project
 needs a decision from you, the session writes the reason to
 `<project>/.perchd/BLOCKED`. A project whose roadmap checkboxes are all ticked
-is "done" and is not started.
+is "done" and is not started. So is a project whose run found nothing left to
+do: the run writes `<project>/.perchd/DONE`, and perchd moves that line to
+`finished.json` in the state folder. Scheduled runs start again after a new
+commit or a change of the roadmap file; `perchd run-now` starts one at once.
 
 Before a run starts (scheduled or `run-now`) perchd syncs the project's git
 copy, in code. Not a git repo: runs. `git fetch` fails (offline): runs, note

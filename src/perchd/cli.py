@@ -87,6 +87,8 @@ def format_show(d):
     flags = [k for k in ("enabled", "paused", "marked", "archived") if c[k]] or ["none"]
     out.append(f"  path {c['path']}  roadmap {c['roadmap']}\n  account {c['account']}  priority {c['priority']}"
                f"  prompt {c['prompt']}  flags {', '.join(flags)}")
+    if d.get("finished"):
+        out.append("DONE:\n" + _indent(d["finished"], 2))
     if d["blocked"]:
         out.append("BLOCKED:\n" + _indent(d["blocked"], 2))
     if d.get("pending_note"):

@@ -163,6 +163,8 @@ Press `m` on a folder to mark it for autorun. A systemd user timer runs
 (CLAUDE.md, AGENTS.md, AUTORUN.md, a roadmap or plan file, open issues,
 OpenSpec changes), do the next step, run the checks, commit locally and go on
 to the following step until the plan is done. It never pushes.
+When nothing is left to do, it says so in `.perchd/DONE`, and no more runs start
+until the plan or the code changes.
 When it needs a decision, it writes the reason to `.perchd/BLOCKED` and stops;
 the hub shows the project as blocked until you clear it with `u`. Set your own
 prompt per project or for all projects in `config.toml`.

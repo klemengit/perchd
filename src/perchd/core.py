@@ -55,6 +55,11 @@ SHARED_RULE = (
     "request, an issue assigned to someone else, or recent commits by someone else, and take the "
     "next free one. If nothing is free, write that to .perchd/BLOCKED and stop."
 )
+DONE_RULE = (
+    "If every step of the plan is finished and nothing is left to do, write one line that says so to "
+    ".perchd/DONE (not to .perchd/BLOCKED) and stop. No more runs start until the plan or the code changes."
+)
+DONE_FILE = ".perchd/DONE"
 BLOCKED_FILES = (".perchd/BLOCKED", ".autorun/BLOCKED")
 CACHE_S = 60
 WATCH_S = 300  # the watchdog checks usage this often during a run
@@ -389,6 +394,40 @@ def sync_repo(path):
     return True, f"pulled {behind} commit{'s' if behind != 1 else ''}"
 
 
+def _plan_mark(proj):
+    """The commit and the roadmap's change time of a project: when either differs, there may be new work."""
+    f = Path(proj["path"]) / proj["roadmap"]
+    return [_git(proj["path"], "rev-parse", "HEAD")[1], f.stat().st_mtime if f.is_file() else 0]
+
+
+def _finished():
+    """Return {project path: {"text", "at", "mark"}} of projects whose last run found nothing left to do."""
+    try:
+        return json.loads(state("finished.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def finished(proj):
+    """Return what the run wrote to .perchd/DONE, or None once the plan or the code changed since."""
+    d = _finished().get(proj["path"])
+    return d["text"] if d and d["mark"] == _plan_mark(proj) else None
+
+
+def take_done(proj):
+    """After a run: move .perchd/DONE into the state, or forget an older one. A blocked project is not done."""
+    f, d = Path(proj["path"]) / DONE_FILE, _finished()
+    old = d.pop(proj["path"], None)
+    text = f.read_text().strip() or "nothing left to do" if f.exists() else None
+    f.unlink(missing_ok=True)
+    if text and not blocked(proj):
+        d[proj["path"]] = {"text": text, "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                           "mark": _plan_mark(proj)}
+    elif old is None:
+        return
+    state("finished.json").write_text(json.dumps(d))
+
+
 def needs_sync():
     """Return {project: {"reason", "at"}} of projects the last tick could not sync."""
     try:
@@ -602,7 +641,7 @@ def project_state(p):
         return "off"
     if p["paused"] or p["priority"] <= 0:
         return "paused"
-    if total and done == total:
+    if total and done == total or finished(p):
         return "done"
     return "ready"
 
@@ -629,7 +668,7 @@ def decide(cfg, accs, now, only=None, ignore_window=False, exclude=()):
     if only:
         p = cfg["projects"].get(only)
         st = project_state(p) if p else "unknown"
-        if st not in ("ready", "paused", "off"):
+        if st not in ("ready", "paused", "off") and not (st == "done" and finished(p)):
             return None, None, f"project {only} is {st}"
         names = [only] * (only not in exclude)
     else:
@@ -815,7 +854,7 @@ def _run_locked(cfg, acc, name, manual, sync, note, lockf, started):
         (shim / "claude").symlink_to(Path(shutil.which(cfg["claude_cmd"]) or cfg["claude_cmd"]).resolve())
         env["PATH"] = f"{shim}:{env['PATH']}"
     prompt = ((p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).replace("{roadmap}", p["roadmap"])
-              + "\n\n" + SHARED_RULE)
+              + "\n\n" + SHARED_RULE + "\n\n" + DONE_RULE)
     if note:
         prompt = f"Instruction for this run from the user: {note}\n\n{prompt}"
     limit = ["timeout", f"{cfg['max_minutes']}m"] if float(cfg["max_minutes"] or 0) > 0 else []
@@ -843,6 +882,7 @@ def _run_locked(cfg, acc, name, manual, sync, note, lockf, started):
     state("stop_request").unlink(missing_ok=True)
     after = sample(cfg, force=True).get(email, {})
     res = _parse_result(log.read_text())
+    take_done(p)
     rec = {"project": name, "account": email, "account_number": num, "start": start.isoformat(timespec="seconds"),
            "end": now(cfg).isoformat(timespec="seconds"), "exit": code,
            "d7_before": acc["d7"], "d7_after": after.get("d7"), "h5_before": acc["h5"],
@@ -965,5 +1005,5 @@ def show(name):
                        "marked": p.get("marked", True), "archived": p.get("archived", False),
                        "prompt": "custom" if prompt else "default"},
             "progress": {"done": done, "total": total},
-            "blocked": blocked(p), "pending_note": pending_note(name), "needs_sync": sync[name]["reason"] if name in sync else None,
+            "blocked": blocked(p), "finished": finished(p), "pending_note": pending_note(name), "needs_sync": sync[name]["reason"] if name in sync else None,
             "running": cur, "last_run": last, "runs_today": len(runs(name, t.date().isoformat()))}
