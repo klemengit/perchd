@@ -1171,7 +1171,7 @@ class ProjectScreen(Screen):
             self.app.move_flow(self.key, r.get("live"), r.get("past"))
 
 
-class InputScreen(ModalScreen):
+class AnswerScreen(ModalScreen):
     """A text field under a text that may be long (it scrolls above the field). Enter returns the text, Esc None."""
 
     BINDINGS = [Binding("escape", "cancel", show=False)]
@@ -1319,7 +1319,7 @@ class AutorunApp(App):
         border-title-color: $tn-blue; }
     #strip { height: auto; max-height: 3; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
     #hint { height: 1; }
-    LogScreen, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
+    LogScreen, InputScreen, AnswerScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }
     #inputbox { width: 90; max-width: 100%; max-height: 90%; }
     #inputtext { height: auto; max-height: 12; background: $tn-bg; margin-bottom: 1; scrollbar-size-vertical: 1; }
@@ -2321,7 +2321,7 @@ class AutorunApp(App):
                 self.changed()
             self.send(h, "answer", name, f"--note={text.strip()}", failed=failed_back,
                       result=lambda out: self.notify(out.strip().splitlines()[-1] if out.strip() else "answered"))
-        self.push_screen(InputScreen(f"Answer {name} ({h})", was[0], "your answer, Enter sends"), done)
+        self.push_screen(AnswerScreen(f"Answer {name} ({h})", was[0], "your answer, Enter sends"), done)
 
     def action_show_log(self):
         h, p = self.current()
