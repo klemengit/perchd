@@ -386,6 +386,7 @@ class HomeScreen(InboxRows, Screen):
         Binding("r", "app.run_now", "run"), Binding("b", "app.budget", "budget"), Binding("c", "app.accounts", "accounts"),
         Binding("s", "app.settings", "settings"), Binding("S", "app.edit_config", show=False),
         Binding("space", "app.toggle_project", "pause", show=False), Binding("u", "app.unblock", "unblock", show=False),
+        Binding("w", "app.answer_blocked", "answer", show=False),
         Binding("A", "app.cycle_account", "account", show=False), Binding("L", "app.show_log", "log", show=False),
         Binding("p", "app.pause_all", "pause all", show=False),
         Binding("R", "app.refresh", "refresh", show=False), Binding("escape", "escape", show=False),
@@ -422,7 +423,7 @@ class HomeScreen(InboxRows, Screen):
         if p:
             k += [("- +", "prio"), ("spc", "pause"), ("r", "run"), ("e", "edit")]
             if p.get("blocked"):
-                k.append(("u", "unblock"))
+                k += [("u", "unblock"), ("w", "answer")]
             k += [("A", "account"), ("L", "log")]
         return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("S", "edit config"), ("p", "pause all"),
                     ("q", "close")]
@@ -430,7 +431,8 @@ class HomeScreen(InboxRows, Screen):
     HELP = [("move", [("j k", "move"), ("⏎", "latest session of the folder"), ("l →", "its sessions"),
                       ("/", "filter (@machine)"), ("0-9", "one machine, 0 = all"), ("esc", "cancel filter")]),
             ("this row", [("m", "mark or unmark for autorun"), ("x", "forget a closed folder"), ("- +", "priority"),
-                          ("space", "pause"), ("r", "run now"), ("e", "edit"), ("u", "unblock"), ("A", "account"),
+                          ("space", "pause"), ("r", "run now"), ("e", "edit"), ("u", "unblock"), ("w", "answer a blocked project"),
+                          ("A", "account"),
                           ("L", "log of the last run")]),
             ("inbox row", [("N", "note"), ("P", "promote to project"), ("M", "move to a machine"), ("K", "end idle session"),
                            (">", "suggest a project")]),
@@ -828,6 +830,7 @@ class ProjectScreen(Screen):
         Binding("m", "app.mark", "mark"), Binding("r", "app.run_now", "autorun now"),
         Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
         Binding("space", "app.toggle_project", "pause"), Binding("u", "app.unblock", "unblock"),
+        Binding("w", "app.answer_blocked", "answer"),
         Binding("e", "app.project_form", "edit"), Binding("L", "app.show_log", "last run"),
         Binding("A", "app.cycle_account", "account", show=False), Binding("R", "reload", "refresh", show=False),
         Binding("v", "raw", "raw screen", show=False),
@@ -854,7 +857,7 @@ class ProjectScreen(Screen):
         if p:
             k += [("r", "autorun now"), ("- +", "prio"), ("spc", "pause")]
             if p.get("blocked"):
-                k.append(("u", "unblock"))
+                k += [("u", "unblock"), ("w", "answer")]
             k += [("e", "edit"), ("A", "account"), ("L", "last run")]
         return k + [("q", "close")]
 
@@ -862,7 +865,8 @@ class ProjectScreen(Screen):
             ("this row", [("n", "new session"), ("K", "end idle session"), ("N", "note"), ("M", "move to a machine"),
                           ("v", "conversation or screen")]),
             ("this project", [("m", "mark or unmark for autorun"), ("r", "autorun now"), ("- +", "priority"),
-                              ("space", "pause"), ("u", "unblock"), ("e", "edit"), ("A", "account"), ("L", "last run")]),
+                              ("space", "pause"), ("u", "unblock"), ("w", "answer a blocked project"), ("e", "edit"),
+                              ("A", "account"), ("L", "last run")]),
             ("more", [("R", "refresh"), ("q", "close the hub")])]
 
     def __init__(self, key):
@@ -948,7 +952,7 @@ class ProjectScreen(Screen):
                 head.append("-", DIM)
             head.append(sep, DIM).append("tokens today ", DIM).append(tokens(summ.get("tokens_today")), FG)
             if p.get("blocked"):
-                head.append("\nBLOCKED ", f"bold {RED}").append(p["blocked"], FG).append("   (u unblocks)", DIM)
+                head.append("\nBLOCKED ", f"bold {RED}").append(p["blocked"], FG).append("   (w answers, u unblocks)", DIM)
         self.query_one("#head", Static).update(head)
 
         notes = self.app.mem["notes"]
@@ -1167,6 +1171,33 @@ class ProjectScreen(Screen):
             self.app.move_flow(self.key, r.get("live"), r.get("past"))
 
 
+class InputScreen(ModalScreen):
+    """A text field under a text that may be long (it scrolls above the field). Enter returns the text, Esc None."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def __init__(self, title, shown, placeholder=""):
+        super().__init__()
+        self.title_text, self.shown, self.placeholder = title, shown, placeholder
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog", id="inputbox"):
+            with VerticalScroll(id="inputtext"):
+                yield Static(Text(self.shown, FG))
+            yield Input(placeholder=self.placeholder, id="inputfield")
+
+    def on_mount(self):
+        self.query_one("#inputbox").border_title = self.title_text
+        self.query_one("#inputbox").border_subtitle = "Enter sends, Esc cancels"
+        self.query_one(Input).focus()
+
+    def on_input_submitted(self, ev: Input.Submitted):
+        self.dismiss(ev.value)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class FolderPicker(ModalScreen):
     """Pick a project folder (filter as you type), or type a path starting with / or ~."""
 
@@ -1290,6 +1321,8 @@ class AutorunApp(App):
     #hint { height: 1; }
     LogScreen, InputScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }
+    #inputbox { width: 90; max-width: 100%; max-height: 90%; }
+    #inputtext { height: auto; max-height: 12; background: $tn-bg; margin-bottom: 1; scrollbar-size-vertical: 1; }
     #choices { height: 1fr; background: $tn-bg; border: none; }
     #logbox { width: 90%; height: 85%; border: round $tn-border; background: $tn-bg; padding: 0 1;
         border-title-color: $tn-blue; }
@@ -1869,13 +1902,28 @@ class AutorunApp(App):
                  "roots": [[m, p, r] for (m, p), r in self.roots.items() if m], "inbox": self.inbox}
         core.state("tui_cache.json").write_text(json.dumps(cache))
 
-    def send(self, host, *args, then=None):
-        """Fire a perchd command; report a failure as a notification."""
+    def send(self, host, *args, then=None, result=None, failed=None):
+        """Fire a perchd command; report a failure as a notification and refresh the state.
+
+        `result(out)` gets the command's output on success. A perchd that does not know
+        the command (argparse error) gets the "too old" message.
+        """
         async def go():
             ok, out = await self.call(host, *args)
             if not ok:
-                self.notify(f"{host}: {out.strip()[:200] or 'failed'}", severity="error")
-            elif then:
+                err = out.strip()
+                if any(x in err for x in ("invalid choice", "unrecognized arguments", "arguments are required")):
+                    msg = f"perchd on {host} is too old for this; run perchd deploy {host}"
+                else:
+                    msg = f"{host}: {err[:200] or 'failed'}"
+                self.notify(msg, severity="error")
+                if failed:
+                    failed()
+                self.action_refresh()  # the optimistic state change was wrong
+                return
+            if result:
+                result(out)
+            if then:
                 then()
         self.run_worker(go(), group="send")
 
@@ -2242,8 +2290,8 @@ class AutorunApp(App):
         self.changed()
         if p.get("sync"):
             self.notify(f"{p['name']}: {p['sync']}; it is checked again now", severity="warning")
-        self.send(h, "run-now", p["name"])
-        self.notify(f"autorun: starting {p['name']} on {h}")
+        self.notify(f"autorun: asking {h} to start {p['name']}")
+        self.send(h, "run-now", p["name"], result=lambda out: self.notify(out.strip().splitlines()[-1] if out.strip() else "started"))
         self.set_timer(3, self.action_refresh)
 
     def action_unblock(self):
@@ -2252,6 +2300,28 @@ class AutorunApp(App):
             p["blocked"], p["state"] = None, "ready"
             self.changed()
             self.send(h, "unblock", p["name"])
+
+    def action_answer_blocked(self):
+        """w: answer the BLOCKED question of the cursor project; `perchd answer` keeps it, unblocks and asks for a run."""
+        h, p = self.current()
+        if not p:
+            return self.unmarked()
+        if not p["blocked"]:
+            return self.notify(f"{p['name']} is not blocked")
+        name, was = p["name"], (p["blocked"], p["state"])
+
+        def done(text):
+            if not (text or "").strip():
+                return
+            p["blocked"], p["state"] = None, "ready"
+            self.changed()
+
+            def failed_back():  # a failed call changed nothing on the machine
+                p["blocked"], p["state"] = was
+                self.changed()
+            self.send(h, "answer", name, f"--note={text.strip()}", failed=failed_back,
+                      result=lambda out: self.notify(out.strip().splitlines()[-1] if out.strip() else "answered"))
+        self.push_screen(InputScreen(f"Answer {name} ({h})", was[0], "your answer, Enter sends"), done)
 
     def action_show_log(self):
         h, p = self.current()

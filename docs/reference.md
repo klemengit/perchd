@@ -211,6 +211,7 @@ question in the key bar: y yes · n (or Esc) no.
 | H | show or hide older and forgotten folders |
 | - / + (or =) | autorun priority -5 / +5 |
 | r | autorun: run now (ignores the run window, not the cap) |
+| w | answer a blocked project: opens a field under the BLOCKED text; Enter runs `perchd answer` (keeps the answer for the next run, unblocks, starts a run if the limits allow), Esc cancels |
 | space / u / e / A / L | pause / unblock / edit project (list: Enter edits a text row or picks the next option, saved at once) / change account / last run output |
 | b / c | budget screen / cswap accounts screen |
 | p / s | pause everything / settings list: Enter edits a value, saved on all machines |
