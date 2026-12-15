@@ -418,6 +418,10 @@ def main():
     se.add_argument("--limit", type=int, default=10)
     se.add_argument("--preview", metavar="FILE", help="last messages of one transcript")
     se.add_argument("--recent", type=int, metavar="DAYS", help="project folders with sessions in the last DAYS days")
+    se.add_argument("--harness", metavar="NAME", help="with PATH or --recent: sessions of this coding agent "
+                    "(claude, agy) or of all of them (all); every row then names its `harness`")
+    sub.add_parser("live-ids", help="running agent sessions on this machine: JSON {pid: {harness, session_id}}"
+                   ).add_argument("--json", action="store_true")
     mv = sub.add_parser("move-session", help="move a past Claude session to another project folder")
     mv.add_argument("id")
     mv.add_argument("target", help="project folder the session moves to")
@@ -500,17 +504,27 @@ def main():
     elif args.cmd == "add":
         cmd_add(args)
     elif args.cmd == "sessions":
-        from perchd import sessions
+        from perchd import harness, sessions
 
+        if args.harness and args.harness != "all" and args.harness not in harness.HARNESSES:
+            sys.exit(f"unknown harness {args.harness}; known: all, {', '.join(harness.HARNESSES)}")
         if args.preview:
             out = sessions.preview(args.preview)
+        elif args.recent and args.harness:
+            out = harness.recent(args.recent, args.harness)
         elif args.recent:
             out = sessions.recent(args.recent)
+        elif args.path and args.harness:
+            out = harness.list_sessions(args.path, args.limit, args.harness)
         elif args.path:
             out = sessions.list_sessions(args.path, args.limit)
         else:
             out = sessions.summary(core.load_config()["projects"])
         print(json.dumps(out) if args.json else json.dumps(out, indent=1))
+    elif args.cmd == "live-ids":
+        from perchd import harness
+
+        print(json.dumps(harness.live_ids()))
     elif args.cmd == "move-session":
         from perchd import sessions
 

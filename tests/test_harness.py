@@ -149,6 +149,26 @@ def test_merged_list_sorted_and_complete(agy_home):
         assert {"tokens", "cache_read", "messages", "prompt", "file", "account", "profile_account"} <= r.keys()
 
 
+def run_cli(monkeypatch, capsys, *args):
+    from perchd import cli
+    monkeypatch.setattr(sys, "argv", ["perchd", *args])
+    cli.main()
+    return json.loads(capsys.readouterr().out)
+
+
+def test_cli_harness_is_opt_in(agy_home, monkeypatch, capsys):
+    root = str(agy_home / "proj")
+    claude_transcript(agy_home, root, "c1", mtime=time.time() - 60)
+    old = run_cli(monkeypatch, capsys, "sessions", "--recent", "14", "--json")
+    assert old == [{"path": root, "last_activity": old[0]["last_activity"], "sessions": 1}]  # as before: Claude only
+    new = run_cli(monkeypatch, capsys, "sessions", "--recent", "14", "--json", "--harness", "all")
+    assert new[0]["sessions"] == 3 and "agy" in new[0]["harnesses"]
+    old = run_cli(monkeypatch, capsys, "sessions", root, "--json")
+    assert [r["id"] for r in old] == ["c1"] and "harness" not in old[0]
+    new = run_cli(monkeypatch, capsys, "sessions", root, "--json", "--harness", "all")
+    assert [r["harness"] for r in new][:2] == ["claude", "agy"]
+
+
 # ---------------------------------------------------------------- argv
 def test_argv():
     assert Agy().argv({}, ["--dangerously-skip-permissions"], "X") == ["agy", "--dangerously-skip-permissions", "--resume", "X"]
@@ -214,6 +234,17 @@ def test_claude_live_ids(home, child):
     assert Claude().live_ids() == {str(p.pid): "S-now"}
     (d / f"{p.pid}.json").write_text(json.dumps({"pid": p.pid, "sessionId": "S-old", "procStart": "1"}))
     assert Claude().live_ids() == {}  # a file from an older process with the same pid
+
+
+def test_status_lists_harnesses_and_agy_args(agy_home, monkeypatch):
+    from perchd import core
+    monkeypatch.setattr(core, "sample", lambda cfg, force=False: {})
+    cfg = core.load_config()
+    cfg["projects"]["p"] = {**core.PROJECT_DEFAULTS, "path": str(agy_home / "proj"), "agy_args": ["--x"]}
+    core.save_config(cfg)
+    st = core.status()
+    assert st["harnesses"]["agy"]["enabled"] and st["config"]["agy_cmd"] == "agy"
+    assert st["projects"][0]["agy_args"] == ["--x"]
 
 
 def test_running_placeholder_time_uses_db_mtime(home, monkeypatch):
