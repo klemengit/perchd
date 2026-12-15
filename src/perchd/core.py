@@ -30,13 +30,14 @@ DEFAULTS = {
     "start_time": "17:00", "end_time": "07:00", "allowance_curve": [5, 5, 5, 5, 5, 25, 50],
     "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 0, "paused": False,
     "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "",
-    "inbox": [],
+    "inbox": [], "agy_cmd": "agy", "agy_enabled": True,
 }
 # Defaults of the old `autorun` releases; a migrated config keeps them unless it set its own.
 LEGACY_DEFAULTS = {"timezone": "Europe/Ljubljana", "inbox": ["~/assistant"]}
 PROJECT_DEFAULTS = {
     "roadmap": "ROADMAP.md", "priority": 50, "enabled": True, "paused": False, "archived": False, "marked": True,
     "claude_args": ["--dangerously-skip-permissions"], "account": "auto",
+    "agy_args": ["--dangerously-skip-permissions"],
 }
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 OLD_KEYS = ("daily_cap_pct", "caps")  # replaced by allowance_curve and [allowance]; kept in the file, never used
@@ -200,16 +201,17 @@ def append(path, rec):
 _path_done = False
 
 
-def ensure_path(cfg, full=False):
+def ensure_path(cfg, full=False, need=()):
     """Give perchd the user's PATH when it starts without it (ssh, systemd).
 
     Ask the user's interactive login shell for its PATH (it includes ~/.bashrc
     additions such as mise or ~/.cargo/bin) and append the folders not yet on
-    PATH; without an answer, add ~/.local/bin. Only when cswap or claude is
-    missing, unless `full` (a run: its tools, e.g. cargo or node, need it too).
+    PATH; without an answer, add ~/.local/bin. Only when cswap, claude or a
+    command named in `need` (config keys, e.g. "agy_cmd") is missing, unless
+    `full` (a run: its tools, e.g. cargo or node, need it too).
     """
     global _path_done
-    if _path_done or not full and all(shutil.which(cfg[k]) for k in ("cswap_cmd", "claude_cmd")):
+    if _path_done or not full and all(shutil.which(cfg[k]) for k in ("cswap_cmd", "claude_cmd", *need)):
         return
     _path_done = True
     shell = os.environ.get("SHELL") or "/bin/bash"
@@ -950,7 +952,7 @@ def status(host=None):
                          "account": by_email(p["account"]), "priority": p["priority"], "enabled": p["enabled"], "paused": p["paused"],
                          "archived": p.get("archived", False), "marked": p.get("marked", True),
                          "state": st, "blocked": blocked(p), "done": done, "total": total,
-                         "runs_today": len(rt), "last_run": last,
+                         "runs_today": len(rt), "last_run": last, "agy_args": p.get("agy_args"),
                          "sync": sync[n]["reason"] if n in sync else ""})
     _, proj, why = decide(cfg, accs, t, exclude=sync)
     timer = Path.home() / ".config/systemd/user/timers.target.wants/perchd.timer"

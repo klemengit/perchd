@@ -5,3 +5,5 @@ dist/
 *.egg-info/
 README.pdf
 README*.json
+.pytest_tmp/
+.pytest_cache/
