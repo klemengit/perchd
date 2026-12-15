@@ -236,6 +236,14 @@ def test_claude_live_ids(home, child):
     assert Claude().live_ids() == {}  # a file from an older process with the same pid
 
 
+# ---------------------------------------------------------------- rows of an older perchd, config
+def test_legacy_rows_are_claude():
+    assert harness.get(None) is harness.CLAUDE
+    assert harness.get({"id": "x"}.get("harness")).caps >= {"transcript", "move"}
+    unknown = harness.get("codex")
+    assert unknown.name == "codex" and not unknown.caps
+
+
 def test_status_lists_harnesses_and_agy_args(agy_home, monkeypatch):
     from perchd import core
     monkeypatch.setattr(core, "sample", lambda cfg, force=False: {})
@@ -269,3 +277,13 @@ def test_running_placeholder_time_uses_db_mtime(home, monkeypatch):
     finally:
         monkeypatch.delenv("TZ")
         time.tzset()
+
+
+def test_live_ids_carry_parents(home, child):
+    p = child(home)
+    d = home / ".claude/sessions"
+    d.mkdir(parents=True)
+    (d / f"{p.pid}.json").write_text(json.dumps({"pid": p.pid, "sessionId": "S", "procStart": harness.proc_start(p.pid)}))
+    import os
+    got = harness.live_ids({})[str(p.pid)]
+    assert got["session_id"] == "S" and got["ppids"][0] == str(os.getpid())

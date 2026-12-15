@@ -53,6 +53,20 @@ def proc_start(pid):
     return stat.rsplit(")", 1)[1].split()[19]  # fields after the command name start at field 3
 
 
+def parents(pid, depth=3):
+    """Up to `depth` ancestor pids of `pid` (its parent first), without pid 1."""
+    out = []
+    for _ in range(depth):
+        try:
+            pid = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1]
+        except (OSError, IndexError):
+            break
+        if pid in ("0", "1"):
+            break
+        out.append(pid)
+    return out
+
+
 def own_pids(names):
     """Pids of this user's processes whose command name is one of `names`."""
     uid, out = os.getuid(), []
@@ -349,8 +363,15 @@ CLAUDE = HARNESSES["claude"]
 
 
 def get(name):
-    """The harness called `name`; Claude Code for None or an unknown name (rows of an older perchd)."""
-    return HARNESSES.get(name or "claude", CLAUDE)
+    """The harness called `name`; Claude Code for None (rows of an older perchd), a bare one for an agent
+    perchd does not know (no session store, no capabilities)."""
+    if not name:
+        return CLAUDE
+    if name not in HARNESSES:
+        h = Harness()
+        h.name, h.label = name, name
+        return h
+    return HARNESSES[name]
 
 
 def of_terminal(app, argv0=None):
@@ -405,7 +426,11 @@ def list_sessions(path, limit=10, only="all", cfg=None):
 
 
 def live_ids(cfg=None):
-    """{pid: {harness, session_id}} of every running session on this machine that a harness can name."""
+    """{pid: {harness, session_id, ppids}} of every running session on this machine that a harness can name.
+
+    `ppids` (up to 3 ancestors) lets the hub match a terminal whose foreground program is a wrapper that
+    starts the agent as a child, such as `cswap run`.
+    """
     out = {}
     for h in enabled(cfg):
         try:
@@ -414,7 +439,7 @@ def live_ids(cfg=None):
             warn(f"{h.name}: live sessions: {type(e).__name__}: {e}")
             continue
         for pid, sid in ids.items():
-            out[str(pid)] = {"harness": h.name, "session_id": sid}
+            out[str(pid)] = {"harness": h.name, "session_id": sid, "ppids": parents(pid)}
     return out
 
 

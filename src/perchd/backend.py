@@ -24,7 +24,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from perchd import hcdoc
+from perchd import harness, hcdoc
 
 # hc status words (hc-tui crates/hc-tui/src/chrome/status.rs) -> hub states.
 # done/ready/finished = the agent finished its turn and sits at its prompt.
@@ -156,8 +156,35 @@ def term_cwd(t):
     return labels.get("claude.cwd") or (t.get("foreground") or {}).get("cwd") or t.get("cwd") or ""
 
 
-def agent_of(t):
-    """Hub row of a live agent terminal, or None for a shell or another program without a status."""
+def session_of(t, name, ids):
+    """Session id of the agent in terminal `t` (harness `name`).
+
+    `ids` is its machine's `perchd live-ids` map {pid: {harness, session_id, ppids}}, None when that
+    perchd is too old or did not answer. The map names what the process works on now: the foreground
+    process, or its one child in the map (`cswap run` starts claude as a child). Then the
+    `claude.session` label. The `--resume ID` of the command line only without a map (it is stale
+    after /clear or /resume, and bare `claude` has none).
+    """
+    fg = t.get("foreground") or {}
+    pid = str(fg.get("pid") or "")
+    hit = (ids or {}).get(pid)
+    if hit is None and ids and pid:
+        kids = [v for v in ids.values() if pid in (v.get("ppids") or [])]
+        hit = kids[0] if len(kids) == 1 else None
+    if hit and hit.get("harness") == name:
+        return hit.get("session_id")
+    sid = (t.get("labels") or {}).get("claude.session")
+    if sid or not name or ids is not None:
+        return sid
+    return harness.get(name).argv_session(fg.get("argv") or t.get("argv"))
+
+
+def agent_of(t, ids=None):
+    """Hub row of a live agent terminal, or None for a shell or another program without a status.
+
+    `harness` comes from hc's status app (`claude-code`, `antigravity`), else the foreground
+    program; `session_id` from `ids` (see session_of).
+    """
     st = t.get("status") or {}
     if not st.get("app") or t.get("state", "live") != "live":
         return None
@@ -165,11 +192,14 @@ def agent_of(t):
     state = LIVE_STATES.get(st.get("state"), "idle")
     if state == "working" and waits_on_review(t):
         state = "waiting"
+    fg = t.get("foreground") or {}
+    argv0 = (fg.get("argv") or [fg.get("name") or ""])[0]
+    name = harness.of_terminal(st.get("app"), argv0)
     return {"target": t["address"], "machine": hcdoc.machine_of(t["address"]), "agent": st["app"],
-            "cwd": term_cwd(t), "status": st.get("state", "unknown"),
-            "state": state, "session_id": labels.get("claude.session"),
-            "title": t.get("title") or labels.get("where") or "", "turn": t.get("turn"),
-            "space": labels.get("herdr.space")}
+            "harness": name or st["app"], "cwd": term_cwd(t), "status": st.get("state", "unknown"),
+            "state": state, "session_id": session_of(t, name, ids),
+            "title": t.get("title") or labels.get("where") or "", "msg": st.get("msg") or "",
+            "turn": t.get("turn"), "space": labels.get("herdr.space")}
 
 
 def is_home(path):
@@ -193,12 +223,12 @@ def is_ui_terminal(t):
     return any(labels.get(k) == v for k, v in UI_LABELS.items())
 
 
-def folders_of(snap, root_of):
+def folders_of(snap, root_of, ids_of=lambda machine: None):
     """Live project folders on every machine: [{key, machine, path, name, agents, shells (addresses of terminals without an agent), terminals, spaces}].
 
     A terminal belongs to the folder `root_of(machine, term_cwd(t))` (the git
     root on that machine, or the cwd), whatever hc-tui space it sits in or
-    folder it started in. `spaces` counts the
+    folder it started in. `ids_of(machine)` gives that machine's live-ids map (see agent_of). `spaces` counts the
     folder's terminals per raw `herdr.space` label, so the most common one is
     where a new tab for the folder goes.
     """
@@ -218,7 +248,7 @@ def folders_of(snap, root_of):
         spaces = Counter(r for t in ts if (r := (t.get("labels") or {}).get("herdr.space")) is not None)
         out.append({"key": folder_key(machine, root), "machine": machine, "path": root,
                     "name": "~ (home)" if is_home(root) else root.rstrip("/").rsplit("/", 1)[-1] or root,
-                    "agents": [a for a in map(agent_of, ts) if a],
+                    "agents": [a for t in ts if (a := agent_of(t, ids_of(machine)))],
                     "shells": [t["address"] for t in ts if not agent_of(t)], "terminals": len(ts), "spaces": dict(spaces)})
     return out
 
