@@ -31,6 +31,10 @@ CONFIG = '''\
 # Commands perchd calls.
 # claude_cmd = "claude"
 # cswap_cmd = "cswap"
+# agy_cmd = "agy"                               # Google Antigravity CLI (found in ~/.local/bin too)
+
+# Other coding agents next to Claude Code: their sessions show in the hub too.
+# agy_enabled = true                            # off by itself when ~/.gemini/antigravity-cli is missing
 
 # Folders where you start loose questions; the hub lists their sessions as an inbox.
 # inbox = []
@@ -53,6 +57,7 @@ CONFIG = '''\
 # archived = false
 # marked = true                                 # false: autorun off, settings kept
 # claude_args = ["--dangerously-skip-permissions"]
+# agy_args = ["--dangerously-skip-permissions"]   # flags of agy sessions the hub starts or resumes here
 # prompt = "..."                                # overrides the global prompt
 '''
 
