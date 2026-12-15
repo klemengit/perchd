@@ -956,12 +956,13 @@ def status(host=None):
                          "sync": sync[n]["reason"] if n in sync else ""})
     _, proj, why = decide(cfg, accs, t, exclude=sync)
     timer = Path.home() / ".config/systemd/user/timers.target.wants/perchd.timer"
+    from perchd import harness
     return {"host": host or cfg.get("host_name") or "local", "now": t.isoformat(timespec="seconds"), "timer": timer.exists(),
             "config": {k: v for k, v in cfg.items() if k != "projects" and k not in OLD_KEYS},
             "window": {"inside": window(cfg, t)[0], "opens_in_min": window(cfg, t)[1]},
             "accounts": account_info(cfg, accs, samples, t.date(), t), "projects": projects,
             "budget": budget(cfg, accs, t.date()),
-            "running": run, "decision": {"project": proj, "reason": why},
+            "running": run, "decision": {"project": proj, "reason": why}, "harnesses": harness.info(cfg),
             "samples": [{"ts": s["ts"], **{n: a["d7"] for n, a in s["acc"].items()}} for s in samples]}
 
 
