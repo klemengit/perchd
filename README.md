@@ -19,6 +19,9 @@ perchd in the background on each machine. Say it as "perched".
 - **Live and past sessions.** Live Claude Code sessions come from herdr-core
   (`hc`), the core behind the hc-tui terminal multiplexer. Past sessions come
   from the transcripts on each machine.
+- **Other coding agents.** Sessions of the Google Antigravity CLI (`agy`) show
+  next to the Claude sessions, with an "agent" column. Enter resumes them with
+  `agy --resume`, and `t` starts a new one.
 - **Conversation preview.** Your prompts, a short line of tool calls per turn
   and the start of each reply, for live and past sessions.
 - **Enter jumps.** A live session gets the focus in hc-tui or the herdr app. A
@@ -46,6 +49,8 @@ Optional:
   sessions, and autorun works.
 - **cswap (claude-swap)**: needed for autorun and the budget and accounts
   screens, also with a single account.
+- **agy (Google Antigravity CLI)**: its sessions show next to the Claude
+  sessions (see [Other coding agents](#other-coding-agents)).
 - **ssh** to the other machines, with key login (the hub uses `BatchMode`).
 - **systemd user timers** for autorun, and `loginctl enable-linger` on servers
   so the timer runs while you are logged out.
@@ -117,7 +122,7 @@ The key bar at the bottom shows only the actions of the selected row. Press `?` 
 | Enter | open the latest session: focus a live one, else resume the newest past one |
 | l, → | open the folder's session list (in the list: open the selected session) |
 | h, ←, Backspace | back |
-| n | new Claude session in the folder |
+| n / t | new Claude session in the folder / new session with another agent (agy) |
 | / | filter by name (fuzzy) or path (`@server1` filters by machine) |
 | 0 / 1-9 | all machines / only the n-th machine in hosts.toml |
 | i | inbox |
@@ -301,7 +306,12 @@ the TUI.
 - **Past sessions, tokens and the preview** come from the Claude Code
   transcripts (`~/.claude/projects/` and the cswap profiles), read by
   `perchd sessions`, `perchd transcript` and `perchd inbox` on each machine,
-  over ssh for remote ones. Results are cached per file.
+  over ssh for remote ones. Results are cached per file. agy sessions come
+  from its own files, read only.
+- **Which session a live terminal runs** comes from `perchd live-ids` on each
+  machine: the file Claude Code keeps per running process
+  (`~/.claude/sessions/PID.json`), and the conversation lock an agy process
+  holds open.
 - **Usage** comes from `cswap list` on each machine. Accounts are matched by
   email, because cswap numbers differ per machine.
 - **Opening a session** in hc-tui writes its layout document the way hc-tui
@@ -311,9 +321,24 @@ the TUI.
 
 The [reference](docs/reference.md) covers all of this in detail.
 
+## Other coding agents
+
+The hub lists the sessions of the Google Antigravity CLI (`agy`) the same way
+as Claude sessions: live ones from hc, past ones from `~/.gemini/antigravity-cli`
+on each machine. The "agent" column names the agent of each row. Enter resumes a past one
+(`agy --dangerously-skip-permissions --resume ID`, project setting `agy_args`), `t` in a
+folder starts a new one, and `/agy` in the filter finds the folders where agy
+worked. The preview of an agy session shows its title and your prompts, or the
+terminal screen of a live one. Tokens, moving, the inbox, autorun and the
+accounts stay Claude-only.
+
+agy is on when its state folder exists. Set `agy_enabled = false` in
+config.toml to turn it off on one machine. `agy_cmd` sets its command (default `agy`, also
+found in `~/.local/bin`).
+
 ## Planned
 
-Other coding agents next to Claude Code, in this order:
+More coding agents, in this order (see [Adding an agent](docs/reference.md#adding-an-agent)):
 
 - **pi**: sessions, preview, resume, move and unattended runs (`pi -p`).
 - **opencode**: sessions with tokens and cost, preview, resume and unattended runs (`opencode run`).
