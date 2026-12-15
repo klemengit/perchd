@@ -1,4 +1,8 @@
-"""perchd hub: project folders on every machine, their live and past Claude sessions, and autorun.
+"""perchd hub: project folders on every machine, their live and past agent sessions, and autorun.
+
+Sessions of Claude Code and of other coding agents (agy, see harness.py) are listed alike; an "agent"
+column names each row's agent, and what only Claude Code has (transcript preview, move, inbox, autorun, tokens,
+accounts) stays Claude-only.
 
 A project is a folder on one machine: the git root of a terminal's cwd, or the
 cwd itself. Live terminals are grouped by folder whatever hc-tui space they
@@ -40,7 +44,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Input, Static
 
 from perchd import backend as hc
-from perchd import core, sessions
+from perchd import core, harness, sessions
 from perchd.theme import THEME
 from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
                         HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
@@ -102,6 +106,33 @@ def host_of(machine):
 
 
 # ---------------------------------------------------------------- home
+def row_harness(r):
+    """Harness of a project-screen row (live, past or autorun run); Claude Code when the row does not say."""
+    x = r.get("live") or r.get("past") or {}
+    return harness.get(x.get("harness"))
+
+
+def live_title(a, h):
+    """Title of a live agent row. agy puts its conversation title in the status message; its terminal
+    title is only user@host: path."""
+    if h.name != "claude" and a.get("msg"):
+        return a["msg"]
+    return a.get("title") or a["agent"]
+
+
+def prompts_text(s):
+    """Preview of a past session without a transcript the hub reads: title and the prompts typed."""
+    t = Text()
+    if s.get("title"):
+        t.append(s["title"], f"bold {FG}").append("\n\n")
+    ps = s.get("prompts") or ([s["prompt"]] if s.get("prompt") else [])
+    for p in ps:
+        t.append("> ", BLUE).append(p.strip() + "\n\n", FG)
+    if s.get("messages", 0) > len(ps):
+        t.append(f"(last {len(ps)} of {s['messages']} prompts)\n", DIM)
+    return t.append(f"Enter resumes it with {harness.get(s.get('harness')).label}", DIM)
+
+
 class Overview(Static):
     """Compact top block: one line per account and one schedule line."""
 
@@ -185,11 +216,12 @@ def query_parts(app, text):
 _SEPS = str.maketrans("", "", "-_. ")
 
 
-def fuzzy(q, name, *also):
-    """True when every word of `q` is in `name` in order (other letters between) or a substring of `also`."""
-    name, also = name.lower(), [(x or "").lower() for x in also]
+def fuzzy(q, name, *also, tags=()):
+    """True when every word of `q` is in `name` in order (other letters between), a substring of `also`,
+    or one of `tags` (whole words, such as the agents that worked in a folder)."""
+    name, also, tags = name.lower(), [(x or "").lower() for x in also], {t.lower() for t in tags if t}
     for w in q.lower().split():
-        if any(w in x for x in also):
+        if w in tags or any(w in x for x in also):
             continue
         w = w.translate(_SEPS)  # just-analyze finds just_analyze
         it = iter(name)
@@ -239,8 +271,9 @@ class InboxRows:
 
     def open_inbox(self, r):
         """Enter on an inbox row: focus the live session, or resume the past one."""
-        self.app.jump(r["folder_key"], r["live"], None if r["live"] else self.app.session_argv(
-            r["folder_key"], {"id": r["sid"], "profile_account": (r["s"] or {}).get("profile_account")}))
+        if r["live"]:
+            return self.app.jump(r["folder_key"], r["live"])
+        self.app.resume(r["folder_key"], {"id": r["sid"], "profile_account": (r["s"] or {}).get("profile_account")})
 
     def action_note(self):
         r = self.inbox_cur()
@@ -473,7 +506,7 @@ class HomeScreen(InboxRows, Screen):
 
     def columns(self, width):
         """(key, title, width) with the name and path columns taking the spare room."""
-        fixed = [("machine", "machine", 8), ("live", "live", 30), ("seen", "seen", 7), ("today", "today", 6),
+        fixed = [("machine", "machine", 8), ("agent", "agent", 10), ("live", "live", 30), ("seen", "seen", 7), ("today", "today", 6),
                  ("prio", "prio", 4), ("autorun", "autorun", 12)]
         spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
         name = max(12, min(24, spare // 2))
@@ -548,7 +581,7 @@ class HomeScreen(InboxRows, Screen):
                 continue
             if machines is not None and host_of(sp["machine"]) not in machines:
                 continue
-            if q and not fuzzy(q, sp["name"], sp["path"]):
+            if q and not fuzzy(q, sp["name"], sp["path"], tags=app.harness_tags(sp)):
                 continue
             h, p = app.marked(sp)
             s = app.summ.get(h, {}).get(p["name"], {}) if p else {}
@@ -557,6 +590,7 @@ class HomeScreen(InboxRows, Screen):
             gone = "forgotten" if sp.get("forgotten") else "closed"
             cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
                      Text(sp["machine"] or "local", dim or CYAN),
+                     Text(" ".join(h.name for h in app.harnesses_in(sp)), dim or FG),
                      self.live_cell(sp["agents"], run, past_end(app, h, run)) if live else Text(gone, DIM),
                      Text("now" if live else ago(sp.get("seen")), DIM),
                      Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
@@ -825,7 +859,8 @@ class ProjectScreen(Screen):
         Binding("enter", "jump", "jump", priority=True),
         Binding("j", "cursor(1)", show=False), Binding("k", "cursor(-1)", show=False),
         Binding("l,right", "jump", show=False), Binding("h,left", "back", show=False),
-        Binding("n", "new", "new session"), Binding("K", "kill", "kill"), Binding("N", "note", "note"),
+        Binding("n", "new", "new session"), Binding("t", "new_other", "other agent", show=False),
+        Binding("K", "kill", "kill"), Binding("N", "note", "note"),
         Binding("M", "move", "move"),
         Binding("m", "app.mark", "mark"), Binding("r", "app.run_now", "autorun now"),
         Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
@@ -845,11 +880,15 @@ class ProjectScreen(Screen):
         p = self.current()[1]
         k = [("j k", "move"), ("l ⏎", "open")] if r else []
         k += [("h ⌫", "back"), ("n", "new session")]
+        if len(self.app.harnesses_on(self.sp)) > 1:
+            k.append(("t", "other agent"))
         if r and "live" in r and r["live"]["state"] == "idle":
             k.append(("K", "kill"))
         if r and "run" not in r:
-            k += [("N", "note"), ("M", "move")]
-        if r and "live" in r:
+            k.append(("N", "note"))
+            if "move" in row_harness(r).caps:
+                k.append(("M", "move"))
+        if r and "live" in r and self.has_conversation(r):
             k.append(("v", "conversation" if self.raw else "screen"))
         if r:
             k.append(("PgUp PgDn", "scroll"))
@@ -862,7 +901,8 @@ class ProjectScreen(Screen):
         return k + [("q", "close")]
 
     HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"), ("PgUp PgDn", "scroll the preview")]),
-            ("this row", [("n", "new session"), ("K", "end idle session"), ("N", "note"), ("M", "move to a machine"),
+            ("this row", [("n", "new session"), ("t", "new session with another agent (agy)"),
+                          ("K", "end idle session"), ("N", "note"), ("M", "move to a machine"),
                           ("v", "conversation or screen")]),
             ("this project", [("m", "mark or unmark for autorun"), ("r", "autorun now"), ("- +", "priority"),
                               ("space", "pause"), ("u", "unblock"), ("w", "answer a blocked project"), ("e", "edit"),
@@ -888,8 +928,8 @@ class ProjectScreen(Screen):
     def on_mount(self):
         t = self.query_one(DataTable)
         t.border_title = "sessions"
-        what = max(30, min(90, self.app.size.width - 7 - 2 * 5 - (9 + 8 + 7 + 4)))
-        for k, title, w in (("state", "state", 9), ("when", "when", 8), ("what", "session", what),
+        what = max(30, min(90, self.app.size.width - 7 - 2 * 6 - (9 + 8 + 6 + 7 + 4)))
+        for k, title, w in (("state", "state", 9), ("when", "when", 8), ("agent", "agent", 6), ("what", "session", what),
                             ("tokens", "tokens", 7), ("acct", "acct", 4)):
             t.add_column(title, key=k, width=w)
         self.query_one("#preview").border_title = "preview"
@@ -969,7 +1009,7 @@ class ProjectScreen(Screen):
                 live_ids.add(s["id"])
         run = self.app.autorun_of(sp)
         if run and not run.get("session_id"):  # started by an older perchd: the newest session active since its start
-            cands = [s for s in past or [] if s["id"] not in live_ids
+            cands = [s for s in past or [] if s["id"] not in live_ids and s.get("harness", "claude") == "claude"
                      and _ts(s["last_activity"]) >= _ts(run.get("started"))]
             cands.sort(key=lambda s: (not (s.get("prompt") or "").startswith("You are running unattended"),
                                       -_ts(s["last_activity"])))
@@ -979,32 +1019,35 @@ class ProjectScreen(Screen):
             if run.get("commits"):
                 what.append(f" · {run['commits']} commits", DIM)
             ps = next((s for s in past or [] if s["id"] == run["session_id"]), None)  # its transcript so far
-            t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), what,
+            t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), Text("claude", FG), what,
                       Text(tokens(ps["tokens"]), FG) if ps else Text("-", DIM),
                       Text(self.app.acc_label(run["account"])[:4], CYAN) if run.get("account") else Text("-", DIM))
             self.rows.append({"key": "run:" + run["session_id"], "run": run})
         for a in agents:
-            what = Text(a.get("title") or a["agent"], FG).append(f"  {a['target']}", CYAN)
+            hn = harness.get(a.get("harness"))
+            what = Text(live_title(a, hn), FG).append(f"  {a['target']}", CYAN)
             if notes.get(a.get("session_id")):
                 what.append(f"  {notes[a['session_id']]}", DIM)
             if a.get("turn"):
                 what.append(f"  turn {a['turn']}", DIM)
             t.add_row(Text(f"{LIVE_GLYPH[a['state']]} ", LIVE_COLOR[a["state"]]).append(a["state"], FG),
-                      Text("now", DIM), what, Text("-", DIM), Text(""))
+                      Text("now", DIM), Text(hn.name, FG), what, Text("-", DIM), Text(""))
             self.rows.append({"key": "live:" + a["target"], "live": a})
         for s in past or []:
             if s["id"] in live_ids or run and s["id"] == run.get("session_id"):
                 continue
+            hn = harness.get(s.get("harness"))
             what = Text(s.get("title") or s["prompt"], FG)  # the first prompt is in the preview
             if notes.get(s["id"]):
                 what.append(f"  {notes[s['id']]}", DIM)
-            t.add_row(Text("  past", DIM), Text(ago(s["last_activity"]), DIM), what, Text(tokens(s["tokens"]), FG),
+            t.add_row(Text("  past", DIM), Text(ago(s["last_activity"]), DIM), Text(hn.name, DIM), what,
+                      Text(tokens(s["tokens"]), FG) if "tokens" in hn.caps else Text("-", DIM),
                       Text(self.acc_short(s.get("account")), CYAN if s.get("account") else DIM))
             self.rows.append({"key": "past:" + s["id"], "past": s})
         if past is None:
-            t.add_row(Text("  ...", DIM), "", Text("loading past sessions", DIM), "", "")
+            t.add_row(Text("  ...", DIM), "", "", Text("loading past sessions", DIM), "", "")
         elif not self.rows:
-            t.add_row("", "", Text("no sessions yet: n starts one", DIM), "", "")
+            t.add_row("", "", "", Text("no sessions yet: n starts one", DIM), "", "")
         t.commit()
         keys = [r["key"] for r in self.rows]
         if keep in keys:
@@ -1073,7 +1116,10 @@ class ProjectScreen(Screen):
         if not r:
             pv.border_title = "preview"
             return box.update(Text("select a session", DIM))
-        raw = "live" in r and (self.raw or not r["live"].get("session_id"))
+        raw = "live" in r and (self.raw or not self.has_conversation(r))
+        if "past" in r and "transcript" not in row_harness(r).caps:  # no transcript to read: what the row knows
+            pv.border_title = f"{row_harness(r).label} session {r['past']['id'][:8]}  ·  your prompts"
+            return box.update(prompts_text(r["past"]))
         key = (r["key"], raw)
         if key in self.previews:
             box.update(self.previews[key])
@@ -1084,15 +1130,19 @@ class ProjectScreen(Screen):
             pv.border_title = f"autorun conversation {r['run']['session_id'][:8]}  ·  refreshes with the hub"
         elif "live" in r:
             pv.border_title = ("live: terminal screen" if raw else "live: conversation") + \
-                (f"  ·  v {'conversation' if raw else 'screen'}" if r["live"].get("session_id") else "")
+                (f"  ·  v {'conversation' if raw else 'screen'}" if self.has_conversation(r) else "")
         else:
             pv.border_title = (f"transcript {r['past']['id'][:8]}  ·  {tokens(r['past']['tokens'])} tokens, "
                                f"{tokens(r['past']['cache_read'])} cache reads, {r['past']['messages']} replies")
         self.fetch_preview(r, raw)
 
+    def has_conversation(self, r):
+        """A live row whose transcript the hub can read (a Claude Code session with a known id)."""
+        return bool(r["live"].get("session_id")) and "transcript" in row_harness(r).caps
+
     def action_raw(self):
         r = self.selected()
-        if r and "live" in r and r["live"].get("session_id"):
+        if r and "live" in r and self.has_conversation(r):
             self.raw = not self.raw
             self.show_preview()
             self.query_one(KeyBar).sync()
@@ -1144,11 +1194,28 @@ class ProjectScreen(Screen):
         r = self.selected()
         if r and "run" in r:  # resuming a running session would fork it
             return self.app.notify("this autorun run is still going")
-        if r:
-            self.app.jump(self.key, r.get("live"), None if "live" in r else self.command(r["past"]))
+        if r and "live" in r:
+            self.app.jump(self.key, r["live"])
+        elif r:
+            self.app.resume(self.key, r["past"])
 
     def action_new(self):
         self.app.jump(self.key, None, self.command())
+
+    def action_new_other(self):
+        """t: pick a coding agent other than Claude Code and start it in this folder."""
+        hs = [h for h in self.app.harnesses_on(self.sp) if h.name != "claude"]
+        if not hs:
+            h = host_of(self.sp["machine"])
+            return self.app.notify(f"no other agent on {h} (agy not installed there, or perchd there too old: "
+                                   f"perchd deploy {h})", severity="warning")
+
+        def picked(name):
+            if name:
+                self.app.jump(self.key, None, self.app.session_argv(self.key, None, name))
+        if len(hs) == 1:
+            return picked(hs[0].name)
+        self.app.push_screen(HarnessPicker(hs), picked)
 
     def action_kill(self):
         r = self.selected()
@@ -1171,6 +1238,8 @@ class ProjectScreen(Screen):
         r = self.selected()
         if r and "run" in r:
             return self.app.notify("this autorun run is still going", severity="warning")
+        if r and "move" not in row_harness(r).caps:
+            return self.app.notify(f"only Claude Code sessions move; this is {row_harness(r).label}", severity="warning")
         if r:
             self.app.move_flow(self.key, r.get("live"), r.get("past"))
 
@@ -1279,6 +1348,49 @@ class FolderPicker(ModalScreen):
         self.dismiss(None)
 
 
+class HarnessPicker(ModalScreen):
+    """Pick a coding agent for a new session. Enter or l starts it, Esc cancels."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False), Binding("h,left", "cancel", show=False),
+                Binding("j", "down", show=False), Binding("k", "up", show=False), Binding("l,right", "pick", show=False)]
+
+    def __init__(self, hs):
+        super().__init__()
+        self.hs = hs
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets import OptionList
+        with Vertical(classes="dialog", id="picker"):
+            yield OptionList(*(Text(h.label, f"bold {FG}").append(f"  {h.name}", DIM) for h in self.hs), id="choices")
+
+    def on_mount(self):
+        from textual.widgets import OptionList
+        self.query_one("#picker").border_title = "New session with"
+        ol = self.query_one(OptionList)
+        ol.highlighted = 0
+        ol.focus()
+
+    def action_down(self):
+        from textual.widgets import OptionList
+        self.query_one(OptionList).action_cursor_down()
+
+    def action_up(self):
+        from textual.widgets import OptionList
+        self.query_one(OptionList).action_cursor_up()
+
+    def action_pick(self):
+        from textual.widgets import OptionList
+        i = self.query_one(OptionList).highlighted
+        if i is not None:
+            self.dismiss(self.hs[i].name)
+
+    def on_option_list_option_selected(self, ev):
+        self.dismiss(self.hs[ev.option_index].name)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 # ---------------------------------------------------------------- app
 class AutorunApp(App):
     """The perchd hub."""
@@ -1375,6 +1487,9 @@ class AutorunApp(App):
         self.roots: dict = {}     # (machine or "", path) -> git root on that machine
         self.want_roots: set = set()  # (machine, path) of remote paths not resolved yet
         self.roots_retry: dict = {}   # machine -> time before which a failed `perchd roots` is not retried
+        self.old_perchd: dict = {}    # host -> time before which its perchd is taken as too old for --harness
+        self.live_ids: dict = {}      # host -> `perchd live-ids` map, None for a perchd without it
+        self.no_live_ids: dict = {}   # host -> time before which its perchd is taken as too old for live-ids
         self.snap: dict = {}
         self.pending: dict = {}
         self.updated = None
@@ -1493,7 +1608,30 @@ class AutorunApp(App):
         for r in rows:
             f = self.entry(machine, r["path"])
             f["last_activity"] = r["last_activity"]
+            if r.get("harnesses"):
+                f["harnesses"] = r["harnesses"]
         self.save_mem()
+
+    def harnesses_in(self, sp):
+        """The harnesses with live or recent sessions in a folder, in registry order; Claude Code when none is known."""
+        lf = self.live.get(sp["key"]) or {}
+        names = {a.get("harness") or "claude" for a in lf.get("agents") or []} | set(sp.get("harnesses") or [])
+        return [h for h in harness.HARNESSES.values() if h.name in (names or {"claude"})]
+
+    def harness_tags(self, sp):
+        """Names and labels of the agents with sessions in a folder (live or recent), but Claude Code's, for the filter."""
+        lf = self.live.get(sp["key"]) or {}
+        names = {a.get("harness") for a in lf.get("agents") or []} | set(sp.get("harnesses") or [])
+        hs = [harness.get(n) for n in names if n and n != "claude"]
+        return [x for h in hs for x in (h.name, h.label)]
+
+    def harnesses_on(self, sp):
+        """Harnesses that can start in folder `sp` on its machine: on there and their command found
+        (from its `perchd status`); Claude Code alone for a perchd too old to say."""
+        st = (self.data.get(host_of((sp or {}).get("machine"))) or {}).get("status") or {}
+        info = st.get("harnesses") or {}
+        return [harness.CLAUDE] + [h for n, h in harness.HARNESSES.items()
+                                   if n != "claude" and (info.get(n) or {}).get("enabled") and info[n].get("found")]
 
     def inbox_dirs(self, machine):
         h = host_of(machine)
@@ -1531,7 +1669,7 @@ class AutorunApp(App):
                     continue
                 out.append({"key": f"inbox:{h}:{sid}", "host": h, "machine": lf["machine"], "sid": sid, "s": None,
                             "live": a, "inbox": ibp, "folder_key": self.entry(lf["machine"], ibp)["key"],
-                            "title": a.get("title") or None, "prompt": None, "note": notes.get(sid),
+                            "title": live_title(a, harness.get(a.get("harness"))) or None, "prompt": None, "note": notes.get(sid),
                             "seen": now_iso(), "suggest": None})
         order = {"waiting": 0, "working": 1, "idle": 2}
         out.sort(key=lambda r: (order.get((r["live"] or {}).get("state"), 3), -_ts(r["seen"])))
@@ -1850,8 +1988,40 @@ class AutorunApp(App):
         st = self.data.get(host, {}).get("status") or {}
         return next((a["number"] for a in st.get("accounts", []) if a["email"] == email), None)
 
+    async def fetch_live_ids(self, host):
+        """`perchd live-ids` of a host into self.live_ids (in-process here); None when its perchd lacks it.
+
+        A perchd without the command is asked again only after 5 minutes (as for --harness).
+        """
+        if host == "local":
+            try:
+                self.live_ids[host] = await asyncio.to_thread(harness.live_ids)
+            except Exception:  # noqa: BLE001 - live rows then go without session ids, as before
+                self.live_ids[host] = None
+            return
+        if self.data[host]["ok"] is False or self.no_live_ids.get(host, 0) >= time.time():
+            return
+        ok, out = await self.call(host, "live-ids", "--json", timeout=8)
+        if not ok and "invalid choice" in out:
+            self.no_live_ids[host] = time.time() + 300
+        try:
+            self.live_ids[host] = json.loads(out) if ok else None
+        except ValueError:
+            self.live_ids[host] = None
+
+    async def refresh_live_ids(self):
+        """Fetch every host's live-ids, then redraw the live folders with them (the snapshot shows first)."""
+        await asyncio.gather(*(self.fetch_live_ids(h) for h in self.hosts))
+        if self.snap:
+            self.apply_live()
+
     async def fetch_live(self):
-        """Live project folders with their agents, on every machine, from one hc connection."""
+        """Live project folders with their agents, on every machine, from one hc connection.
+
+        Agents get their session ids from each machine's `perchd live-ids`: the last ones known at once,
+        fresh ones when they arrive (a slow host does not hold up the live view).
+        """
+        self.run_worker(self.refresh_live_ids(), group="live-ids", exclusive=True)
         try:
             snap = await self.backend.snapshot()
         except hc.BackendError as e:
@@ -1867,14 +2037,29 @@ class AutorunApp(App):
         if self.want_roots:
             await self.resolve_roots()
             self.rekey_mem()
-        folders = hc.folders_of(snap, self.root_of)
+        self.apply_live()
+
+    def apply_live(self):
+        """Live folders from the last hc snapshot and the live-ids known now."""
+        snap = self.snap
+        folders = hc.folders_of(snap, self.root_of, lambda m: self.live_ids.get(host_of(m)))
         self.live = {f["key"]: f for f in folders}
         self.spaces = hc.live_spaces(snap)
         self.remember(folders)
         self.changed()
 
+    async def call_harness(self, host, *args, timeout=60):
+        """`perchd ARGS --harness all` (sessions of every agent); a perchd too old for the flag gets ARGS
+        alone (Claude Code only), and is asked again in 5 minutes."""
+        if self.old_perchd.get(host, 0) < time.time():
+            ok, out = await self.call(host, *args, "--harness", "all", timeout=timeout)
+            if ok or not any(x in out for x in ("unrecognized arguments", "invalid choice")):
+                return ok, out
+            self.old_perchd[host] = time.time() + 300
+        return await self.call(host, *args, timeout=timeout)
+
     async def fetch_recent(self, host):
-        ok, out = await self.call(host, "sessions", "--recent", str(self.RECENT_DAYS), "--json", timeout=60)
+        ok, out = await self.call_harness(host, "sessions", "--recent", str(self.RECENT_DAYS), "--json", timeout=60)
         try:
             rows = json.loads(out) if ok else None
         except ValueError:
@@ -1967,7 +2152,7 @@ class AutorunApp(App):
         if h not in self.hosts or self.data[h]["ok"] is False:
             self.past[key] = []
             return dict(self.host_problems()).get(h, "not in hosts.toml")
-        ok, out = await self.call(h, "sessions", "--json", sp["path"], timeout=60)
+        ok, out = await self.call_harness(h, "sessions", "--json", sp["path"], timeout=60)
         if ok:
             try:
                 self.past[key] = json.loads(out)
@@ -2001,23 +2186,27 @@ class AutorunApp(App):
         self.run_worker(go(), group="latest", exclusive=True)
 
     def resume_newest(self, key):
+        """Resume the folder's newest past session, of whichever agent, with that agent (claude or agy)."""
         past = self.past.get(key) or []
         if past:
-            return self.jump(key, None, self.session_argv(key, past[0]))
+            return self.resume(key, max(past, key=lambda s: _ts(s["last_activity"])))
         self.push_screen(ProjectScreen(key))
 
-    def jump(self, key, live=None, argv=None):
+    def resume(self, key, s):
+        """Resume past session `s` ({id, harness, profile_account}) of folder `key` with its own agent."""
+        self.jump(key, None, self.session_argv(key, s), sid=s["id"])
+
+    def jump(self, key, live=None, argv=None, sid=None):
         """Show a session in the client (hc-tui or the herdr app), or attach in place when none runs.
 
         With a client (hosts.toml `client`, default: hc-tui if it runs, else the herdr app): a live session
         is focused (its space and tab); a new or resumed one opens as a new tab (see target_space) or in a
-        new space named after the folder. In popup mode the hub then exits so the popup closes.
+        new space named after the folder. In popup mode the hub then exits so the popup closes. `sid` is
+        the session that `argv` resumes: when it is live somewhere, that terminal is shown instead.
         """
         f = self.mem["folders"][key]
-        if argv and "--resume" in argv:  # never resume a session that is live somewhere: show that one
-            sid = argv[argv.index("--resume") + 1]
-            if a := self.live_sessions().get(sid):
-                live, argv = a, None
+        if sid and (a := self.live_sessions().get(sid)):  # never resume a session that is live somewhere
+            live, argv = a, None
 
         async def go():
             b = self.backend
@@ -2068,6 +2257,9 @@ class AutorunApp(App):
         fields and puts the files in the default ~/.claude), then
         `retire-session` moves the source files to moved-backups.
         """
+        hn = harness.get((live or past or {}).get("harness"))
+        if "move" not in hn.caps:
+            return self.notify(f"only Claude Code sessions move; this is {hn.label}", severity="warning")
         f = self.mem["folders"][key]
         dm = f["machine"] if machine == "same" else (machine or None)
         h, dh = host_of(f["machine"]), host_of(dm)
@@ -2123,7 +2315,7 @@ class AutorunApp(App):
             if live or resume:
                 await self.fetch_live()
                 prof = None if other else (res.get("profile_account") or (past or {}).get("profile_account"))
-                self.jump(dest["key"], None, self.session_argv(dest["key"], {"id": sid, "profile_account": prof}))
+                self.resume(dest["key"], {"id": sid, "profile_account": prof})
         self.run_worker(go(), group="move")
 
     # ------------------------------------------------------------ sessions: shared by home (inbox) and project screens
@@ -2141,14 +2333,27 @@ class AutorunApp(App):
         except ValueError:
             return None, out.strip()
 
-    def session_argv(self, key, resume=None):
-        """argv that starts (or resumes) claude in folder `key`.
+    def session_argv(self, key, resume=None, name=None):
+        """argv that starts (or resumes) an agent in folder `key`: Claude Code, or harness `name` (a resumed
+        session's own `harness` wins).
 
-        A transcript stored in a cswap profile is resumed under that account;
+        A Claude transcript stored in a cswap profile is resumed under that account;
         otherwise the autorun project's account when the folder is marked, or
         plain claude. `--share-history` makes the profile use
         ~/.claude/projects, so a session is found whichever account wrote it.
+        Another agent runs plain, with the command its machine found and the project's `<name>_args`.
         """
+        hn = harness.get((resume or {}).get("harness") or name)
+        if hn is not harness.CLAUDE:
+            f = self.mem["folders"].get(key) or {}
+            st = (self.data.get(host_of(f.get("machine"))) or {}).get("status") or {}
+            conf = {**(st.get("config") or {})}
+            found = ((st.get("harnesses") or {}).get(hn.name) or {})
+            if found.get("found"):
+                conf[hn.cmd_key] = found["cmd"]
+            p = self.marked(f)[1]
+            flags = (p or {}).get(hn.args_key) or core.PROJECT_DEFAULTS.get(hn.args_key, [])
+            return hn.argv(conf, flags, (resume or {}).get("id"))
         h, p = self.marked(self.mem["folders"].get(key))
         acc = (resume or {}).get("profile_account")  # a cswap profile number on the folder's machine
         if not acc and p and str(p.get("account")) != "auto":
@@ -2167,7 +2372,7 @@ class AutorunApp(App):
 
     def edit_note(self, sid, then):
         if not sid:
-            return self.notify("this session has no Claude session id yet", severity="warning")
+            return self.notify("this session has no session id yet", severity="warning")
         notes = self.mem["notes"]
 
         def done(text):
@@ -2181,6 +2386,9 @@ class AutorunApp(App):
 
     def move_flow(self, key, live, past, resume=False):
         """M: pick a folder (any machine) for a session of folder `key`, confirm inline, move it."""
+        hn = harness.get((live or past or {}).get("harness"))
+        if "move" not in hn.caps:
+            return self.notify(f"only Claude Code sessions move; this is {hn.label}", severity="warning")
         sid = live.get("session_id") if live else past["id"]
         if not sid:
             return self.notify("this session has no Claude session id yet", severity="warning")
