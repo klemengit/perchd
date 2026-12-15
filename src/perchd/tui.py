@@ -1111,12 +1111,16 @@ class ProjectScreen(Screen):
             else:
                 ref = r["live"]["session_id"] if "live" in r else r["run"]["session_id"] if "run" in r else r["past"]["file"]
                 res, err = await self.app.conversation(self.sp["machine"], ref)
-                if res and "run" in r:  # the run's current step: first line of its last reply
+                if not res and "live" in r and "not found" in err:  # a new session writes its transcript later
+                    text = await self.app.backend.read(r["live"]["target"], 20)
+                    out = Text(text.rstrip() or "(empty)")
+                elif res and "run" in r:  # the run's current step: first line of its last reply
                     last = next((x["t"] for x in reversed(res["items"]) if x["k"] not in ("user", "tools") and x["t"].strip()), "")
                     self.steps[r["run"]["session_id"]] = last.strip().split("\n")[0]
                     self.render_strip(*self.current())
-                out = (conv_text(res["items"], plain) if res else
-                       Text("no output yet", DIM) if "run" in r and "not found" in err else Text(err[-300:], RED))
+                if res or "live" not in r or "not found" not in err:
+                    out = (conv_text(res["items"], plain) if res else
+                           Text("no output yet", DIM) if "run" in r and "not found" in err else Text(err[-300:], RED))
         except hc.BackendError as e:
             out = Text(str(e), RED)
         self.previews[(r["key"], raw)] = out
