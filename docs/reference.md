@@ -13,6 +13,7 @@ sessions, autorun and its caps, and every setting.
 - [Hub keys](#hub-keys)
 - [Inbox](#inbox)
 - [Moving sessions](#moving-sessions)
+- [Other coding agents](#other-coding-agents)
 - [As an hc-tui popup](#as-an-hc-tui-popup)
 - [Autorun](#autorun)
 - [Caps](#caps)
@@ -101,7 +102,8 @@ transcript's session id.
 ## Past sessions and tokens
 
 `perchd sessions --json PATH` lists the last 10 Claude Code sessions of a
-directory on this machine; `perchd sessions --json` gives tokens today per
+directory on this machine (with `--harness all`, the agy sessions too, see
+[Other coding agents](#other-coding-agents)); `perchd sessions --json` gives tokens today per
 project. The hub calls these on each host over SSH. The command reads the
 transcripts in `~/.claude/projects/` and in the cswap session profiles
 (`~/.local/share/claude-swap/sessions/*/projects/`) and caches the result per
@@ -199,7 +201,7 @@ question in the key bar: y yes · n (or Esc) no.
 
 | Projects (home) | |
 |---|---|
-| Enter | open the latest session: focus a live agent (waiting, then working, then idle), else a live terminal, else resume the newest past session in a new tab; a folder with no session opens the list |
+| Enter | open the latest session: focus a live agent (waiting, then working, then idle), else a live terminal, else resume the newest past session (Claude or agy, with its own agent) in a new tab; a folder with no session opens the list |
 | l, → | open the folder (its session list) |
 | / | filter by name (fuzzy: `pchd` finds perchd) or path (Esc clears it) |
 | i | open the inbox screen (also a click on the inbox line) |
@@ -223,6 +225,7 @@ question in the key bar: y yes · n (or Esc) no.
 | l, →, Enter | open the selected session (see Opening sessions) |
 | h, ← | back to the home screen |
 | n | new Claude session in the folder |
+| t | new session with another agent (agy), with a list when there are several |
 | K | end an idle live session (after y); refused while it works |
 | N | a one-line note on the session, shown dim after its title |
 | M | move the session to another folder, on any machine (see [Moving sessions](#moving-sessions)) |
@@ -238,8 +241,9 @@ when cut), and the tool calls of a turn are one dim line (`· ran 3 commands ·
 edited 2 files · read 5 files`). Hook output, meta entries and command
 wrappers are left out. Only the last 3 MB of a big transcript are read; the
 result is cached by file, size and modification time. A live session shows
-the same view (found through its `claude.session` label); `v` switches to its
-raw terminal screen.
+the same view (its session comes from `perchd live-ids` on its machine, see
+[Other coding agents](#other-coding-agents)); `v` switches to its raw terminal
+screen.
 
 On the budget screen, j / k (↓ / ↑) select a day (Day 1..7 of that account's week),
 - and + (or =) change that account's allowance on that day by 1 %, and
@@ -302,6 +306,71 @@ in the directory of the current folder and then in all project directories,
 so the moved file is all it needs. A live session moves only when it is idle:
 the hub ends it, moves it, and resumes it in TARGET (see [Opening sessions](#opening-sessions)); it
 refuses while the session works.
+
+## Other coding agents
+
+perchd reads the sessions of each coding agent ("harness") on each machine
+through a small adapter in `src/perchd/harness.py`. Claude Code and the Google
+Antigravity CLI (`agy`) have one.
+
+| | Claude Code | agy |
+|---|---|---|
+| live sessions | hc status app `claude-code` | hc status app `antigravity` |
+| past sessions | `~/.claude/projects/` | `~/.gemini/antigravity-cli/` |
+| resume | `claude --resume ID` (cswap for a pinned account) | `agy --resume ID` |
+| preview | conversation from the transcript | title and your prompts (live: terminal screen) |
+| tokens, move, inbox, autorun, accounts | yes | no |
+
+In the hub, the "agent" column of the project and session lists names the
+agent of each row (`claude` or `agy`). `/agy` (or `/antigravity`)
+in the home filter finds the folders where agy worked. `t` on a project starts
+a new agy session there with the project's `agy_args` (default
+`--dangerously-skip-permissions`, like `claude_args`).
+
+**agy sessions.** An interactive session is a conversation in
+`conversation_summaries.db` that you typed into: it appears in
+`history.jsonl`. `agy -p` runs and sub-agents (`nesting_depth` above 0) are
+left out, and so are conversations without their `conversations/ID.db`. The
+folder is the first of its workspace folders, grouped by git root like Claude
+sessions (a session started in a subfolder shows in the project). The title is
+agy's own. On a new session agy can write the title later, then the first
+prompt shows. perchd opens the database read-only and never writes to agy's
+files. If the format changes, perchd prints a warning and lists no agy sessions.
+
+**Which session a live terminal runs.** `perchd live-ids --json` prints
+`{pid: {harness, session_id, ppids}}` for the running agents on its machine. For
+Claude Code it reads `~/.claude/sessions/PID.json` (checked against the
+process start time), which names the session after `/clear` or `/resume` too.
+For agy it reads which `presence/ID.lock` the process holds open. `ppids` (up
+to 3 parent processes) match a terminal whose program starts the agent as a
+child, such as `cswap run`. The hub calls it on each machine with every
+refresh and fills the ids in when the answers arrive. The `--resume ID` on a
+command line is used only for a machine whose perchd has no `live-ids`. With
+the id, a live session and its past row are one row, and Enter on a past
+session that is live somewhere focuses that terminal.
+
+On a project without a live session, Enter resumes the newest past session of
+any agent, with that agent (`claude --resume` or `agy --resume`).
+
+**Older perchd on a machine.** `perchd sessions --recent DAYS` and
+`perchd sessions PATH` list Claude sessions only, as before. The hub adds
+`--harness all` (every row then has `harness` and each folder `harnesses`).
+A hub that finds an older perchd falls back to Claude sessions and asks again
+after 5 minutes. A row without `harness` is a Claude session.
+
+### Adding an agent
+
+1. In `harness.py`, subclass `Harness`: `name`, `label`,
+   `apps` (the hc status app), `argv0` (program names), `caps`, the resume
+   flag, and the methods `installed`, `recent`, `list_sessions`, `live_ids`.
+   Rows need the fields the hub reads: `id`, `harness`, `last_activity` (ISO,
+   in the configured zone, see `sessions._iso`), `prompt`, `title`, `tokens`,
+   `cache_read`, `messages`, `file`, `account` and `profile_account`. Use safe
+   defaults where the agent has no such data.
+2. Add it to `HARNESSES`.
+3. Add `<name>_cmd` and `<name>_enabled` to `core.DEFAULTS`,
+   `<name>_args` to `core.PROJECT_DEFAULTS`, and both to `examples.py`.
+4. Add tests with fixture files in `tests/`, and run `uv run pytest`.
 
 ## As an hc-tui popup
 
@@ -547,6 +616,10 @@ values shown are the defaults unless marked "example".
 # Commands perchd calls.
 # claude_cmd = "claude"
 # cswap_cmd = "cswap"
+# agy_cmd = "agy"                               # Google Antigravity CLI (found in ~/.local/bin too)
+
+# Other coding agents next to Claude Code: their sessions show in the hub too.
+# agy_enabled = true                            # off by itself when ~/.gemini/antigravity-cli is missing
 
 # Folders where you start loose questions; the hub lists their sessions as an inbox.
 # inbox = []
@@ -569,6 +642,7 @@ values shown are the defaults unless marked "example".
 # archived = false
 # marked = true                                 # false: autorun off, settings kept
 # claude_args = ["--dangerously-skip-permissions"]
+# agy_args = ["--dangerously-skip-permissions"]   # flags of agy sessions the hub starts or resumes here
 # prompt = "..."                                # overrides the global prompt
 ```
 

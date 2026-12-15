@@ -115,6 +115,21 @@ it with `cswap run N --share-history -- --resume ID`, else `claude --resume ID`.
 [{"path": "/home/user/projects/myproject", "last_activity": "2026-12-02T08:40:00+01:00", "sessions": 3}]
 ```
 
+Add `--harness all` to `sessions PATH` or `sessions --recent` to include the
+sessions of other coding agents (agy, the Google Antigravity CLI). Each row then
+has `harness` ("claude" or "agy") and each folder `harnesses`. An agy row has
+`tokens` 0, `file` null and `prompts` (the last prompts typed). To resume it, run
+`agy --resume ID` in its folder. `transcript`, `move-session` and the inbox work
+for Claude sessions only.
+
+`perchd live-ids --json`: which session each running agent process on this
+machine works on.
+
+```json
+{"359756": {"harness": "claude", "session_id": "3ee9...-uuid", "ppids": ["359700"]},
+ "3220261": {"harness": "agy", "session_id": "61be...-uuid", "ppids": ["3217964"]}}
+```
+
 `perchd transcript ID --json [--turns 30]`: a session as a short conversation
 (prompts, the first lines of each reply, one line of tool use per turn).
 
