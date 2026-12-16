@@ -952,7 +952,8 @@ def status(host=None):
                          "account": by_email(p["account"]), "priority": p["priority"], "enabled": p["enabled"], "paused": p["paused"],
                          "archived": p.get("archived", False), "marked": p.get("marked", True),
                          "state": st, "blocked": blocked(p), "done": done, "total": total,
-                         "runs_today": len(rt), "last_run": last, "agy_args": p.get("agy_args"),
+                         "runs_today": len(rt), "last_run": last,
+                         "claude_args": p.get("claude_args"), "agy_args": p.get("agy_args"),
                          "sync": sync[n]["reason"] if n in sync else ""})
     _, proj, why = decide(cfg, accs, t, exclude=sync)
     timer = Path.home() / ".config/systemd/user/timers.target.wants/perchd.timer"
