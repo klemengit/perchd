@@ -321,8 +321,9 @@ Antigravity CLI (`agy`) have one.
 | preview | conversation from the transcript | title and your prompts (live: terminal screen) |
 | tokens, move, inbox, autorun, accounts | yes | no |
 
-In the hub, the "agent" column of the project and session lists names the
-agent of each row (`claude` or `agy`). `/agy` (or `/antigravity`)
+In the hub, an "agent" column in the project and session lists names the
+agent of each row (`claude` or `agy`). It shows only when a listed row has
+another agent than Claude Code. `/agy` (or `/antigravity`)
 in the home filter finds the folders where agy worked. `t` on a project starts
 a new agy session there with the project's `agy_args` (default
 `--dangerously-skip-permissions`, like `claude_args`).

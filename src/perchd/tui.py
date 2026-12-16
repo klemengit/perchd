@@ -1,8 +1,8 @@
 """perchd hub: project folders on every machine, their live and past agent sessions, and autorun.
 
-Sessions of Claude Code and of other coding agents (agy, see harness.py) are listed alike; an "agent"
-column names each row's agent, and what only Claude Code has (transcript preview, move, inbox, autorun, tokens,
-accounts) stays Claude-only.
+Sessions of Claude Code and of other coding agents (agy, see harness.py) are listed alike; where another
+agent has sessions an "agent" column names each row's agent, and what only Claude Code has (transcript
+preview, move, inbox, autorun, tokens, accounts) stays Claude-only.
 
 A project is a folder on one machine: the git root of a terminal's cwd, or the
 cwd itself. Live terminals are grouped by folder whatever hc-tui space they
@@ -504,10 +504,10 @@ class HomeScreen(InboxRows, Screen):
         self.refresh_view()
         self.query_one(DataTable).focus()
 
-    def columns(self, width):
-        """(key, title, width) with the name and path columns taking the spare room."""
-        fixed = [("machine", "machine", 8), ("agent", "agent", 10), ("live", "live", 30), ("seen", "seen", 7), ("today", "today", 6),
-                 ("prio", "prio", 4), ("autorun", "autorun", 12)]
+    def columns(self, width, agent=False):
+        """(key, title, width) with the name and path columns taking the spare room; `agent` adds that column."""
+        fixed = [("machine", "machine", 8), *([("agent", "agent", 10)] if agent else []), ("live", "live", 30),
+                 ("seen", "seen", 7), ("today", "today", 6), ("prio", "prio", 4), ("autorun", "autorun", 12)]
         spare = width - 4 - sum(w + 2 for _, _, w in fixed) - 4 - 3   # 3: the row-label accent column
         name = max(12, min(24, spare // 2))
         return [("name", "project", name), ("path", "path", max(10, spare - name))] + fixed
@@ -534,13 +534,16 @@ class HomeScreen(InboxRows, Screen):
         self.query_one("#crumb", Static).update(head)
         self.query_one(Overview).refresh(layout=True)
         t = self.query_one(DataTable)
-        cols = self.columns(self.size.width)
-        if self.width_ != (cols[0][2], cols[1][2]):
+        folders = app.folder_rows()
+        agent = any(h is not harness.CLAUDE for sp in folders if sp["visible"] or self.show_all
+                    for h in app.harnesses_in(sp))  # with Claude Code alone the column says nothing
+        cols = self.columns(self.size.width, agent)
+        keep = self.rows[t.cursor_row] if self.moved and 0 <= t.cursor_row < len(self.rows) else None
+        if self.width_ != (cols[0][2], cols[1][2], agent):
             t.clear(columns=True)
             for k, title, w in cols:
                 t.add_column(title, key=k, width=w)
-            self.width_ = (cols[0][2], cols[1][2])
-        keep = self.rows[t.cursor_row] if self.moved and 0 <= t.cursor_row < len(self.rows) else None
+            self.width_ = (cols[0][2], cols[1][2], agent)
         t.clear()
         self.rows = []
         machines, q, at = query_parts(app, self.query_text)
@@ -561,13 +564,16 @@ class HomeScreen(InboxRows, Screen):
             t.add_row(Text("inbox", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
             self.rows.append("hdr:inbox")
             for r in ib:
-                t.add_row(*inbox_cells(r, cols[1][2]), "", "", "")
+                cells = inbox_cells(r, cols[1][2])
+                if agent:
+                    cells.insert(3, "")
+                t.add_row(*cells, "", "", "")
                 self.rows.append(r["key"])
                 self.irows[r["key"]] = r
             t.add_row(Text("projects", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
             self.rows.append("hdr:projects")
         n_proj = n_live = 0
-        for sp in app.folder_rows():
+        for sp in folders:
             if app.in_inbox(sp):
                 continue
             if self.only_autorun and not app.marked(sp)[1]:
@@ -590,7 +596,7 @@ class HomeScreen(InboxRows, Screen):
             gone = "forgotten" if sp.get("forgotten") else "closed"
             cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
                      Text(sp["machine"] or "local", dim or CYAN),
-                     Text(" ".join(h.name for h in app.harnesses_in(sp)), dim or FG),
+                     *([Text(" ".join(h.name for h in app.harnesses_in(sp)), dim or FG)] if agent else []),
                      self.live_cell(sp["agents"], run, past_end(app, h, run)) if live else Text(gone, DIM),
                      Text("now" if live else ago(sp.get("seen")), DIM),
                      Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
@@ -928,14 +934,22 @@ class ProjectScreen(Screen):
     def on_mount(self):
         t = self.query_one(DataTable)
         t.border_title = "sessions"
-        what = max(30, min(90, self.app.size.width - 7 - 2 * 6 - (9 + 8 + 6 + 7 + 4)))
-        for k, title, w in (("state", "state", 9), ("when", "when", 8), ("agent", "agent", 6), ("what", "session", what),
-                            ("tokens", "tokens", 7), ("acct", "acct", 4)):
-            t.add_column(title, key=k, width=w)
+        self.set_columns(False)
         self.query_one("#preview").border_title = "preview"
         self.refresh_view()
         t.focus()
         self.load()
+
+    def set_columns(self, agent):
+        """(Re)build the columns; `agent` adds the agent column."""
+        self.agent_col = agent
+        fixed = 9 + 8 + 7 + 4 + (6 if agent else 0)
+        what = max(30, min(90, self.app.size.width - 7 - 2 * (6 if agent else 5) - fixed))
+        t = self.query_one(DataTable)
+        t.clear(columns=True)
+        for k, title, w in (("state", "state", 9), ("when", "when", 8), *([("agent", "agent", 6)] if agent else []),
+                            ("what", "session", what), ("tokens", "tokens", 7), ("acct", "acct", 4)):
+            t.add_column(title, key=k, width=w)
 
     def on_screen_resume(self):
         self.refresh_view()
@@ -998,7 +1012,6 @@ class ProjectScreen(Screen):
         notes = self.app.mem["notes"]
         t = self.query_one(DataTable)
         keep = self.rows[t.cursor_row]["key"] if 0 <= t.cursor_row < len(self.rows) else None
-        t.clear()
         self.rows = []
         agents = list((live or {}).get("agents", []))
         live_ids = {a["session_id"] for a in agents if a.get("session_id")}
@@ -1007,6 +1020,14 @@ class ProjectScreen(Screen):
             if s["id"] not in live_ids and s["id"] in everywhere:
                 agents.append(everywhere[s["id"]])
                 live_ids.add(s["id"])
+        agent = any(harness.get(x.get("harness")) is not harness.CLAUDE for x in [*agents, *(past or [])])
+        if agent != self.agent_col:
+            self.set_columns(agent)
+        t.clear()
+
+        def add(state, when, who, *rest):
+            t.add_row(state, when, *([who] if agent else []), *rest)
+
         run = self.app.autorun_of(sp)
         if run and not run.get("session_id"):  # started by an older perchd: the newest session active since its start
             cands = [s for s in past or [] if s["id"] not in live_ids and s.get("harness", "claude") == "claude"
@@ -1019,9 +1040,9 @@ class ProjectScreen(Screen):
             if run.get("commits"):
                 what.append(f" · {run['commits']} commits", DIM)
             ps = next((s for s in past or [] if s["id"] == run["session_id"]), None)  # its transcript so far
-            t.add_row(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), Text("claude", FG), what,
-                      Text(tokens(ps["tokens"]), FG) if ps else Text("-", DIM),
-                      Text(self.app.acc_label(run["account"])[:4], CYAN) if run.get("account") else Text("-", DIM))
+            add(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), Text("claude", FG), what,
+                Text(tokens(ps["tokens"]), FG) if ps else Text("-", DIM),
+                Text(self.app.acc_label(run["account"])[:4], CYAN) if run.get("account") else Text("-", DIM))
             self.rows.append({"key": "run:" + run["session_id"], "run": run})
         for a in agents:
             hn = harness.get(a.get("harness"))
@@ -1030,8 +1051,8 @@ class ProjectScreen(Screen):
                 what.append(f"  {notes[a['session_id']]}", DIM)
             if a.get("turn"):
                 what.append(f"  turn {a['turn']}", DIM)
-            t.add_row(Text(f"{LIVE_GLYPH[a['state']]} ", LIVE_COLOR[a["state"]]).append(a["state"], FG),
-                      Text("now", DIM), Text(hn.name, FG), what, Text("-", DIM), Text(""))
+            add(Text(f"{LIVE_GLYPH[a['state']]} ", LIVE_COLOR[a["state"]]).append(a["state"], FG),
+                Text("now", DIM), Text(hn.name, FG), what, Text("-", DIM), Text(""))
             self.rows.append({"key": "live:" + a["target"], "live": a})
         for s in past or []:
             if s["id"] in live_ids or run and s["id"] == run.get("session_id"):
@@ -1040,14 +1061,14 @@ class ProjectScreen(Screen):
             what = Text(s.get("title") or s["prompt"], FG)  # the first prompt is in the preview
             if notes.get(s["id"]):
                 what.append(f"  {notes[s['id']]}", DIM)
-            t.add_row(Text("  past", DIM), Text(ago(s["last_activity"]), DIM), Text(hn.name, DIM), what,
-                      Text(tokens(s["tokens"]), FG) if "tokens" in hn.caps else Text("-", DIM),
-                      Text(self.acc_short(s.get("account")), CYAN if s.get("account") else DIM))
+            add(Text("  past", DIM), Text(ago(s["last_activity"]), DIM), Text(hn.name, DIM), what,
+                Text(tokens(s["tokens"]), FG) if "tokens" in hn.caps else Text("-", DIM),
+                Text(self.acc_short(s.get("account")), CYAN if s.get("account") else DIM))
             self.rows.append({"key": "past:" + s["id"], "past": s})
         if past is None:
-            t.add_row(Text("  ...", DIM), "", "", Text("loading past sessions", DIM), "", "")
+            add(Text("  ...", DIM), "", "", Text("loading past sessions", DIM), "", "")
         elif not self.rows:
-            t.add_row("", "", "", Text("no sessions yet: n starts one", DIM), "", "")
+            add("", "", "", Text("no sessions yet: n starts one", DIM), "", "")
         t.commit()
         keys = [r["key"] for r in self.rows]
         if keep in keys:

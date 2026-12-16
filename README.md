@@ -20,7 +20,7 @@ perchd in the background on each machine. Say it as "perched".
   (`hc`), the core behind the hc-tui terminal multiplexer. Past sessions come
   from the transcripts on each machine.
 - **Other coding agents.** Sessions of the Google Antigravity CLI (`agy`) show
-  next to the Claude sessions, with an "agent" column. Enter resumes them with
+  next to the Claude sessions, with an "agent" column when there are any. Enter resumes them with
   `agy --resume`, and `t` starts a new one.
 - **Conversation preview.** Your prompts, a short line of tool calls per turn
   and the start of each reply, for live and past sessions.
@@ -325,7 +325,7 @@ The [reference](docs/reference.md) covers all of this in detail.
 
 The hub lists the sessions of the Google Antigravity CLI (`agy`) the same way
 as Claude sessions: live ones from hc, past ones from `~/.gemini/antigravity-cli`
-on each machine. The "agent" column names the agent of each row. Enter resumes a past one
+on each machine. An "agent" column then names the agent of each row. Enter resumes a past one
 (`agy --dangerously-skip-permissions --resume ID`, project setting `agy_args`), `t` in a
 folder starts a new one, and `/agy` in the filter finds the folders where agy
 worked. The preview of an agy session shows its title and your prompts, or the
