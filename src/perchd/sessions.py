@@ -32,13 +32,20 @@ def encode(path):
 
 
 def transcript_dirs(path):
-    """Return [(dir, account or None)] that can hold transcripts of `path`."""
-    enc = encode(Path(path).expanduser())
-    out = [(Path.home() / ".claude/projects" / enc, None)]
-    for prof in sorted((CSWAP_DIR / "sessions").glob("*")):
-        d = prof / "projects" / enc
-        if not (prof / "projects").is_symlink():  # a shared-history profile links to ~/.claude
-            out.append((d, prof.name.split("-", 1)[0]))
+    """Return [(dir, account or None)] that can hold transcripts of `path`.
+
+    That is the directory Claude Code names after `path`, plus the directories
+    of sessions started in a subfolder (`path/.claude`, `path/src`), which
+    `recent()` counts on `path` too: the git root of the cwd read from their
+    transcripts is `path`. The encoded name only picks candidates (`path-old`
+    also starts with it); the cwd decides.
+    """
+    p = Path(path).expanduser()
+    enc = encode(p)
+    out = []
+    for base, acc in projects_dirs():
+        out.append((base / enc, acc))
+        out += [(d, acc) for d in sorted(base.glob(enc + "-*")) if d.is_dir() and _dir_root(d) == str(p)]
     return [(d, a) for d, a in out if d.is_dir()]
 
 
@@ -250,6 +257,26 @@ def head_cwd(file):
     return head(file)[0]
 
 
+def _session_cwd(fs):
+    """(cwd, mtime) of the newest interactive session among `fs` [(mtime, file)], looking at 5 files."""
+    for m, f in sorted(fs, reverse=True)[:5]:
+        c, entry = head(f)
+        if c and entry == "cli":
+            return c, m
+    return None, None
+
+
+def _root(cwd):
+    """The project folder of a session cwd: its git root, or the cwd itself when the folder is gone."""
+    return git_root(cwd) if Path(cwd).is_dir() else cwd
+
+
+def _dir_root(d):
+    """The project folder of the sessions in a projects subdirectory, as `recent()` counts it."""
+    cwd, _ = _session_cwd([(f.stat().st_mtime, f) for f in d.glob("*.jsonl")])
+    return _root(cwd) if cwd else None
+
+
 def recent(days=14):
     """Project folders with a transcript written in the last `days` days: [{path, last_activity, sessions}].
 
@@ -268,15 +295,10 @@ def recent(days=14):
             fresh = [x for x in fs if x[0] >= since]
             if not fresh:
                 continue
-            cwd = mtime = None
-            for m, f in sorted(fresh, reverse=True)[:5]:
-                c, entry = head(f)
-                if c and entry == "cli":
-                    cwd, mtime = c, m
-                    break
+            cwd, mtime = _session_cwd(fresh)
             if not cwd or cwd.startswith("/tmp/"):
                 continue
-            root = git_root(cwd) if Path(cwd).is_dir() else cwd
+            root = _root(cwd)
             r = out.setdefault(root, {"path": root, "last_activity": 0, "sessions": 0})
             r["last_activity"] = max(r["last_activity"], mtime)
             r["sessions"] += len(fresh)
