@@ -107,7 +107,9 @@ directory on this machine (with `--harness all`, the agy sessions too, see
 project. The hub calls these on each host over SSH. The command reads the
 transcripts in `~/.claude/projects/` and in the cswap session profiles
 (`~/.local/share/claude-swap/sessions/*/projects/`) and caches the result per
-file by size and modification time.
+file by size and modification time. A project also lists the sessions started
+in its subfolders (the git root of the transcript's cwd is the project), the
+same rule the hub's project list uses.
 
 Tokens = input + output + cache creation tokens of each API reply. Cache reads
 are shown separately in the preview, because they are cheap and would hide the
