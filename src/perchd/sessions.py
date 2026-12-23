@@ -625,24 +625,54 @@ def export(sid, source=None):
             "files": {k: base64.b64encode(f.read_bytes()).decode() for k, f in files.items()}}
 
 
-def import_session(target, pkg):
-    """Write an exported session into ~/.claude/projects/<target>/ (cwd fields moved from its root to `target`)."""
+def import_session(target, pkg, replace_if_prefix=False):
+    """Write an exported session into ~/.claude/projects/<target>/ (cwd fields moved from its root to `target`).
+
+    A session that exists here is an error, unless `replace_if_prefix`: then the copy here is replaced only
+    by a longer one that extends it (it is a byte prefix of the new file after the cwd rewrite). The result
+    has `status`: written, replaced, same (identical), newer-here (this copy is longer: kept) or
+    both-changed (neither extends the other: kept).
+    """
     import base64
     target = str(Path(target).expanduser())
     if not Path(target).is_dir():
         raise FileNotFoundError(f"folder {target} does not exist on this machine")
     d = Path.home() / ".claude/projects" / encode(target)
-    if (d / f"{pkg['id']}.jsonl").exists() or find_transcript(pkg["id"]):
+    have = find_transcript(pkg["id"])
+    if (d / f"{pkg['id']}.jsonl") not in have and (d / f"{pkg['id']}.jsonl").exists():
+        have.append(d / f"{pkg['id']}.jsonl")
+    res = {"id": pkg["id"], "to": str(d / f"{pkg['id']}.jsonl"), "new_root": target, "rewritten": 0,
+           "was_profile": pkg.get("profile_account"), "status": "written"}
+    if have and not replace_if_prefix:
         raise ValueError(f"session {pkg['id']} already exists on this machine")
-    n = 0
+    if have:
+        if len(have) > 1:
+            raise ValueError(f"session {pkg['id']} exists {len(have)} times on this machine")
+        old = have[0]
+        d, res["to"] = old.parent, str(old)
+        stage = old.with_name(old.name + ".new")
+        stage.write_bytes(base64.b64decode(pkg["files"][f"{pkg['id']}.jsonl"]))
+        if pkg.get("root"):
+            res["rewritten"] = _rewrite(stage, stage, pkg["root"], target)
+        mine, theirs = old.read_bytes(), stage.read_bytes()
+        if mine == theirs:
+            res["status"] = "same"
+        elif not theirs.startswith(mine):
+            res["status"] = "newer-here" if mine.startswith(theirs) else "both-changed"
+        if res["status"] != "written":
+            stage.unlink()
+            return res
+        res["status"] = "replaced"
+        stage.replace(old)
     for rel, b64 in pkg["files"].items():
+        if res["status"] == "replaced" and rel == f"{pkg['id']}.jsonl":
+            continue
         dst = d / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(base64.b64decode(b64))
         if dst.suffix == ".jsonl" and pkg.get("root"):
-            n += _rewrite(dst, dst, pkg["root"], target)
-    return {"id": pkg["id"], "to": str(d / f"{pkg['id']}.jsonl"), "new_root": target, "rewritten": n,
-            "was_profile": pkg.get("profile_account")}
+            res["rewritten"] += _rewrite(dst, dst, pkg["root"], target)
+    return res
 
 
 def retire(sid):

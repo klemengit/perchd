@@ -48,7 +48,7 @@ from textual.widgets import DataTable, Input, Static
 from perchd import backend as hc
 from perchd import core, harness, sessions, window
 from perchd import folders as hubfolders
-from perchd.folders import folder_name, host_of, ts as _ts
+from perchd.folders import folder_name, host_of, is_home as folders_is_home, ts as _ts
 from perchd.theme import THEME
 from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, mark_match, state_text,
                         FilterLine, HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
@@ -83,6 +83,14 @@ def slug(text, n=40):
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def fmt_bytes(n):
+    """12345678 -> '12 MB'."""
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" or n >= 10 else f"{n:.1f} {unit}"
+        n /= 1000
 
 
 def short_path(path, width):
@@ -426,6 +434,7 @@ class HomeScreen(InboxRows, Screen):
         Binding("R", "app.refresh", "refresh", show=False), Binding("escape", "escape", show=False),
         *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
         Binding("N", "note", show=False), Binding("P", "promote", show=False), Binding("M", "move", show=False),
+        Binding("T", "handoff", show=False),
         Binding("greater_than_sign", "suggest", show=False), Binding("K", "kill", show=False),
     ]
 
@@ -452,6 +461,8 @@ class HomeScreen(InboxRows, Screen):
             k.append(("m", "unmark" if p else "mark for autorun"))
             if not self.app.live.get(sp["key"]):
                 k.append(("x", "forget"))
+            if len(self.app.hosts) > 1:
+                k.append(("T", "send to machine"))
         if self.hidden or self.show_all:
             k.append(("H", "recent only" if self.show_all else "show hidden"))
         if p:
@@ -465,7 +476,8 @@ class HomeScreen(InboxRows, Screen):
     HELP = [("move", [("j k", "move"), ("⏎", "latest session of the folder"), ("l →", "its sessions"),
                       ("/", "filter (@machine; in it ↑↓ or ctrl+n/p move, ⏎ opens)"), ("0-9", "one machine, 0 = all"),
                       ("esc", "stop typing, then clear the filter")]),
-            ("this row", [("m", "mark or unmark for autorun"), ("x", "forget a closed folder"), ("- +", "priority"),
+            ("this row", [("m", "mark or unmark for autorun"), ("x", "forget a closed folder"),
+                          ("T", "send the project (folder and sessions) to another machine"), ("- +", "priority"),
                           ("space", "pause"), ("r", "run now"), ("e", "edit"), ("u", "unblock"), ("w", "answer a blocked project"),
                           ("A", "account"),
                           ("L", "log of the last run")]),
@@ -656,6 +668,12 @@ class HomeScreen(InboxRows, Screen):
 
     def action_inbox(self):
         self.app.push_screen(InboxScreen())
+
+    def action_handoff(self):
+        """T: send the project on the selected row (folder and sessions) to another machine."""
+        sp = self.space()
+        if sp:
+            self.app.handoff(sp["key"])
 
     def action_hidden(self):
         if not (self.hidden or self.show_all):
@@ -879,7 +897,7 @@ class ProjectScreen(Screen):
         Binding("l,right", "jump", show=False), Binding("h,left", "back", show=False),
         Binding("n", "new", "new session"), Binding("t", "new_other", "other agent", show=False),
         Binding("K", "kill", "kill"), Binding("N", "note", "note"),
-        Binding("M", "move", "move"),
+        Binding("M", "move", "move"), Binding("T", "handoff", "send project", show=False),
         Binding("m", "app.mark", "mark"), Binding("r", "app.run_now", "autorun now"),
         Binding("minus", "app.prio(-5)", "prio"), Binding("plus,equals_sign", "app.prio(5)", "", show=False),
         Binding("space", "app.toggle_project", "pause"), Binding("u", "app.unblock", "unblock"),
@@ -910,6 +928,8 @@ class ProjectScreen(Screen):
             k.append(("v", "conversation" if self.raw else "screen"))
         if r:
             k.append(("PgUp PgDn", "scroll"))
+        if len(self.app.hosts) > 1:
+            k.append(("T", "send project"))
         k.append(("m", "unmark" if p else "mark for autorun"))
         if p:
             k += [("r", "autorun now"), ("- +", "prio"), ("spc", "pause")]
@@ -922,6 +942,7 @@ class ProjectScreen(Screen):
             ("this row", [("n", "new session"), ("t", "new session with another agent (agy)"),
                           ("K", "end idle session"), ("N", "note"), ("M", "move to a machine"),
                           ("v", "conversation or screen")]),
+            ("this project", [("T", "send the folder and all its sessions to another machine")]),
             ("this project", [("m", "mark or unmark for autorun"), ("r", "autorun now"), ("- +", "priority"),
                               ("space", "pause"), ("u", "unblock"), ("w", "answer a blocked project"), ("e", "edit"),
                               ("A", "account"), ("L", "last run")]),
@@ -1266,6 +1287,10 @@ class ProjectScreen(Screen):
             sid = r["live"].get("session_id") if "live" in r else r["past"]["id"]
             self.app.edit_note(sid, self.refresh_view)
 
+    def action_handoff(self):
+        """T: send this project (folder and sessions) to another machine."""
+        self.app.handoff(self.key)
+
     def action_move(self):
         """M: move the selected session to another project folder, on this or another machine."""
         r = self.selected()
@@ -1422,6 +1447,148 @@ class HarnessPicker(ModalScreen):
 
     def action_cancel(self):
         self.dismiss(None)
+
+
+class HandoffScreen(Screen):
+    """T: send a project to another machine. Plain text in four steps: pick the machine, read the plan,
+    watch it copy, then open the newest session there. Keys: a letter picks, ⏎ goes on, esc goes back."""
+
+    DEFAULT_CSS = """
+    HandoffScreen { background: $tn-bg; }
+    HandoffScreen #hbody { height: 1fr; padding: 1 2; background: $tn-bg; }
+    HandoffScreen #hfoot { dock: bottom; height: 1; padding: 0 1; background: $tn-bg-dark; }
+    """
+
+    def __init__(self, key):
+        super().__init__()
+        self.key, self.phase, self.dst, self.plan, self.lines, self.result = key, "pick", None, None, [], None
+        self.hosts = {}  # target host -> its project-info (None while unknown or offline)
+        self.letters = {}
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="hbody")
+        yield Static(id="hfoot")
+
+    def on_mount(self):
+        f = self.app.mem["folders"][self.key]
+        self.pname, self.src = f["name"], host_of(f["machine"])
+        used = {"q"}
+        for h in (x for x in self.app.hosts if x != self.src):
+            c = next((c for c in h.lower() + "0123456789" if c.isalnum() and c not in used), None)
+            used.add(c)
+            self.letters[c] = h
+            self.hosts[h] = None
+        self.draw()
+        self.app.run_worker(self.probe_all(), group="handoff-probe")
+
+    async def probe_all(self):
+        for h in list(self.hosts):
+            if h in self.app.online():
+                self.hosts[h] = await self.app.handoff_target_info(self.key, h)
+                if self.phase == "pick":
+                    self.draw()
+
+    def draw(self):
+        t, foot = Text(), Text()
+        key = lambda k, l: foot.append(k, BLUE).append(" " + l, DIM).append("  ")
+        if self.phase == "pick":
+            t.append(f"send {self.pname} to\n\n", f"bold {FG}")
+            for c, h in self.letters.items():
+                on = h in self.app.online()
+                t.append(f"  {c}  ", AMBER).append(f"{h:<14}", FG).append("online" if on else "offline", DIM if on else RED)
+                if (self.hosts.get(h) or {}).get("exists") and not (self.hosts[h] or {}).get("empty"):
+                    t.append("  has an older copy", DIM)
+                t.append("\n")
+            key("letter", "pick"), key("esc", "back")
+        elif self.phase == "plan":
+            p = self.plan
+            if not p:
+                t.append(f"send {self.pname} to {self.dst}\n\nlooking at both folders...", DIM)
+            else:
+                t.append(f"send {self.pname} to {self.dst}\n\n", f"bold {FG}")
+                t.append(f"  folder    {short_path(p['path'], 60)}  {fmt_bytes(p['size'])}\n", FG)
+                t.append("            " + (f"new on {self.dst}" if p["new"] else
+                                           f"older copy there ({p['behind']} commit{'s' if p['behind'] != 1 else ''} behind)"
+                                           if p["git"] else "a folder with files is there") + "\n", DIM)
+                t.append(f"  sessions  {len(p['sessions'])}", FG)
+                if p["live"]:
+                    t.append(f", {p['live']} live", FG)
+                    t.append(f" (keeps running here, {self.dst} gets it as of now)", DIM)
+                t.append("\n  left out  ", FG).append(".venv, node_modules, caches, .env*, *.pem, *.key"
+                                                      + (", .handoff-exclude" if p["custom"] else ""), DIM)
+                t.append("\n")
+                for ln in p["stop"]:
+                    t.append("\n  " + ln, RED if ln is p["stop"][0] else DIM)
+                if p["stop"]:
+                    t.append("\n")
+                    key("esc", "back")
+                else:
+                    key("⏎", "send"), key("esc", "back")
+        elif self.phase == "run":
+            t.append(f"sending {self.pname} to {self.dst}\n\n", f"bold {FG}")
+            for ln, done in self.lines:
+                t.append("  " + ("✓ " if done else "● "), TEAL if done else AMBER).append(ln + "\n", FG)
+            key("esc", "let it run in the background")
+        else:
+            r = self.result
+            t.append(f"{self.pname} is on {self.dst}\n\n", f"bold {FG}")
+            for ln, _ in self.lines:
+                t.append("  ✓ ", TEAL).append(ln + "\n", FG)
+            if r["pyproject"]:
+                t.append(f"\n  run uv sync there for .venv\n", DIM)
+            if r["resume"]:
+                key("⏎", "open the newest session there")
+            key("esc", "done")
+        self.query_one("#hbody", Static).update(t)
+        self.query_one("#hfoot", Static).update(foot)
+
+    def progress(self, lines):
+        self.lines = lines
+        if self.is_attached and self.phase == "run":
+            self.draw()
+
+    def on_key(self, ev):
+        k = ev.key
+        if self.phase == "pick" and k in self.letters:
+            ev.stop()
+            h = self.letters[k]
+            if h not in self.app.online():
+                return self.app.notify(f"{h} is offline", severity="warning")
+            self.dst, self.plan, self.phase = h, None, "plan"
+            self.draw()
+            self.app.run_worker(self.make_plan(h), group="handoff-plan", exclusive=True)
+        elif k == "escape":
+            ev.stop()
+            if self.phase == "plan":
+                self.phase = "pick"
+                self.draw()
+            else:
+                self.app.pop_screen()
+        elif k == "enter":
+            ev.stop()
+            if self.phase == "plan" and self.plan and not self.plan["stop"]:
+                self.phase, self.lines = "run", [("packing the folder", False)]
+                self.draw()
+                self.app.run_worker(self.send(), group="handoff-send")
+            elif self.phase == "done" and self.result["resume"]:
+                self.app.pop_screen()
+                self.app.resume(self.result["key"], {"id": self.result["resume"], "profile_account": None})
+
+    async def make_plan(self, h):
+        plan = await self.app.handoff_plan(self.key, h)
+        if self.phase == "plan" and self.dst == h:
+            self.plan = plan
+            self.draw()
+
+    async def send(self):
+        res = await self.app.handoff_send(self.plan, self.progress)
+        if not res:  # the error is already a notification
+            return self.app.pop_screen() if self.is_attached else None
+        self.result, self.phase = res, "done"
+        if self.is_attached:
+            self.draw()
+        else:
+            self.app.notify(f"{self.pname} is on {self.dst} (T on its row there, or l: sessions)", timeout=8)
 
 
 # ---------------------------------------------------------------- app
@@ -1981,8 +2148,8 @@ class AutorunApp(App):
             return [sys.executable, "-m", "perchd", *args]
         return ["ssh", *self.SSH_OPTS, host, f"{self.remote_cmd} {shlex.join(args)}"]
 
-    async def call(self, host, *args, timeout=15, stdin=None):
-        """Run `perchd ARGS` on a host; return (ok, stdout or error text)."""
+    async def call(self, host, *args, timeout=15, stdin=None, raw=False):
+        """Run `perchd ARGS` on a host; return (ok, stdout or error text); `raw`: stdout as bytes (a tar stream)."""
         p = None
         try:
             p = await asyncio.create_subprocess_exec(
@@ -1990,7 +2157,9 @@ class AutorunApp(App):
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             PROCS.add(p)
             out, err = await asyncio.wait_for(p.communicate(stdin), timeout)
-            return p.returncode == 0, (out if p.returncode == 0 else err or out).decode()
+            if p.returncode == 0 and raw:
+                return True, out
+            return p.returncode == 0, (out if p.returncode == 0 else err or out).decode(errors="replace")
         except (OSError, asyncio.TimeoutError) as e:
             return False, str(e) or "timeout"
         finally:
@@ -2406,6 +2575,143 @@ class AutorunApp(App):
                 prof = None if other else (res.get("profile_account") or (past or {}).get("profile_account"))
                 self.resume(dest["key"], {"id": sid, "profile_account": prof})
         self.run_worker(go(), group="move")
+
+    # ------------------------------------------------------------ handoff: a project to another machine
+    def handoff(self, key):
+        """T: open the handoff screen for folder `key` (the source is its machine, the target is picked)."""
+        f = self.mem["folders"][key]
+        if folders_is_home(f["path"]):
+            return self.notify("a home folder is not sent; pick a project folder", severity="warning")
+        h = host_of(f["machine"])
+        if h not in self.hosts:
+            return self.notify(f"perchd is not set up on {h} (hosts.toml)", severity="warning")
+        if len(self.hosts) < 2:
+            return self.notify("hosts.toml lists no other machine", severity="warning")
+        if h not in self.online():
+            return self.notify(f"{h} is offline", severity="warning")
+        self.push_screen(HandoffScreen(key))
+
+    async def handoff_json(self, host, *args):
+        ok, out = await self.call(host, *args, timeout=60)
+        try:
+            return json.loads(out) if ok else None
+        except ValueError:
+            return None
+
+    @staticmethod
+    def handoff_target_path(path, src_home):
+        """The folder's path on the target: `~/...` when it is below the source user's home, else the same."""
+        h = (src_home or "").rstrip("/")
+        return "~" + path[len(h):] if h and (path == h or path.startswith(h + "/")) else path
+
+    async def handoff_target_info(self, key, target):
+        """`project-info` of the folder on `target` (None when the call fails)."""
+        f = self.mem["folders"][key]
+        src = await self.handoff_json(host_of(f["machine"]), "project-info", f["path"], "--json")
+        if not src:
+            return None
+        return await self.handoff_json(target, "project-info", self.handoff_target_path(f["path"], src["home"]), "--json")
+
+    async def handoff_plan(self, key, target):
+        """What sending folder `key` to `target` would do: {path, tpath, size, new, git, behind, sessions, live,
+        custom, pyproject, stop: [lines, empty when it may go on], src, dst, key}.
+
+        Stops (`stop` has lines) when the target's commits are not all in this copy, when the target has
+        uncommitted changes, when the target folder has files but git cannot compare them, and above 2 GB.
+        """
+        from perchd import handoff
+        f = self.mem["folders"][key]
+        h, path = host_of(f["machine"]), f["path"]
+        plan = {"key": key, "src": h, "dst": target, "path": path, "size": 0, "new": True, "git": False, "behind": 0,
+                "sessions": [], "live": 0, "custom": False, "pyproject": False, "stop": [], "newest": None}
+        src = await self.handoff_json(h, "project-info", path, "--json")
+        if not src or not src["exists"]:
+            plan["stop"] = [f"cannot read {path} on {h}"]
+            return plan
+        tpath = self.handoff_target_path(path, src["home"])
+        tgt = await self.handoff_json(target, "project-info", tpath, "--json")
+        if not tgt:
+            plan["stop"] = [f"cannot reach perchd on {target} (is it deployed there? perchd deploy {target})"]
+            return plan
+        plan.update(tpath=tpath, target_abs=tgt["path"], size=src["size"], pyproject=src["pyproject"], git=src["git"], custom=src["custom"],
+                    new=not tgt["exists"] or tgt["empty"])
+        ok, out = await self.call(h, "sessions", path, "--json", "--limit", "1000", timeout=60)
+        try:
+            past = json.loads(out) if ok else []
+        except ValueError:
+            past = []
+        plan["sessions"] = [s["id"] for s in sorted(past, key=lambda s: s["last_activity"] or "", reverse=True)
+                            if (s.get("harness") or "claude") == "claude"]
+        liveids = {a["session_id"] for a in (self.live.get(key) or {}).get("agents") or [] if a.get("session_id")}
+        plan["live"] = len([i for i in plan["sessions"] if i in liveids])
+        stop = plan["stop"]
+        if src["size"] > handoff.MAX_BYTES:
+            stop.append(f"too big: {fmt_bytes(src['size'])}; the hub sends up to 2 GB. Leave big data out with a "
+                        f".handoff-exclude file in the folder")
+        if not plan["new"]:
+            if src["git"] and tgt["git"]:
+                if tgt["head"] and (rel := await self.handoff_json(h, "project-info", path, "--json", "--base", tgt["head"])):
+                    plan["behind"] = rel.get("behind", 0)
+                    if not rel.get("base_is_ancestor"):
+                        back = await self.handoff_json(target, "project-info", tpath, "--json", "--base", src["head"] or "")
+                        stop.append(f"{target} has commits this copy lacks")
+                        stop += [f"  {x}" for x in (back or {}).get("extra", [])[:3]]
+                        stop.append(f"bring them here first (T on {target}'s row), then send again")
+                if tgt["dirty"]:  # only files that differ from the source's copy count (a send leaves its own behind)
+                    args = [a for f in tgt["dirty"] for a in ("--hash", f)]
+                    mine = (await self.handoff_json(h, "project-info", path, "--json", *args) or {}).get("hashes", {})
+                    diff = [f for f in tgt["dirty"] if mine.get(f) is None or mine[f] != tgt["hashes"].get(f)]
+                    if diff:
+                        stop.append(f"{target} has uncommitted changes that differ from this copy")
+                        stop += [f"  {x}" for x in diff[:3]]
+            else:
+                stop.append(f"{tgt['path']} on {target} already has files and git cannot compare them")
+                stop.append("empty or remove that folder there, then send again")
+        return plan
+
+    async def handoff_send(self, plan, progress):
+        """Copy the folder, then every Claude session, from plan['src'] to plan['dst']; register the folder there.
+
+        `progress([(text, done)])` is called after each step. Returns {key, resume, pyproject} or None
+        after a notification when something failed. Nothing is deleted anywhere, no session is stopped.
+        """
+        h, dh, path, tpath = plan["src"], plan["dst"], plan["path"], plan["tpath"]
+        lines = [("packing the folder", False)]
+        progress(lines)
+        ok, tgz = await self.call(h, "pack-project", path, timeout=1800, raw=True)
+        if not ok:
+            return self.notify(f"pack on {h}: {tgz.strip()[-200:]}", severity="error", timeout=10)
+        ok, out = await self.call(dh, "unpack-project", tpath, stdin=tgz, timeout=1800)
+        if not ok:
+            return self.notify(f"unpack on {dh}: {out.strip()[-200:]}", severity="error", timeout=10)
+        lines = [(f"folder {fmt_bytes(plan['size'])}", True)]
+        ids, kept, both = plan["sessions"], 0, 0
+        for i, sid in enumerate(ids):
+            progress(lines + [(f"sessions {i} of {len(ids)}", False)])
+            ok, pkg = await self.call(h, "export-session", sid, "--from", path, timeout=120)
+            if not ok:
+                return self.notify(f"export {sid[:8]}: {pkg.strip()[-200:]}", severity="error", timeout=10)
+            ok, out = await self.call(dh, "import-session", plan["target_abs"], "--replace-if-prefix",
+                                      stdin=pkg.encode(), timeout=120)
+            if not ok:
+                return self.notify(f"import on {dh}: {out.strip()[-200:]}", severity="error", timeout=10)
+            try:
+                st = json.loads(out).get("status")
+            except ValueError:
+                st = None
+            both += st == "both-changed"
+            kept += st in ("same", "newer-here")
+        if ids:
+            note = [f"{both} changed on both sides, kept" if both else "",
+                    f"{kept} already there, kept" if kept else ""]
+            note = ", ".join(x for x in note if x)
+            lines.append((f"sessions {len(ids)} of {len(ids)}" + (f" ({note})" if note else ""), True))
+        dest = self.entry(None if dh == "local" else dh, plan["target_abs"])
+        self.save_mem()
+        self.past.pop(dest["key"], None)
+        self.action_refresh()
+        progress(lines)
+        return {"key": dest["key"], "resume": ids[0] if ids else None, "pyproject": plan["pyproject"]}
 
     # ------------------------------------------------------------ sessions: shared by home (inbox) and project screens
     async def conversation(self, machine, ref):

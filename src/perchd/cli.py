@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tarfile
 import sys
 import tempfile
 from pathlib import Path
@@ -449,7 +450,18 @@ def main():
     ex.add_argument("--from", dest="source")
     im = sub.add_parser("import-session", help="write a session from export-session (stdin) into TARGET's project dir")
     im.add_argument("target")
+    im.add_argument("--replace-if-prefix", action="store_true",
+                    help="replace a session that exists here when the new file extends it (else keep it)")
     im.add_argument("--check", action="store_true", help="only check that TARGET exists here")
+    pi = sub.add_parser("project-info", help="a project folder as JSON: size, git head, changes (for handoff)")
+    pi.add_argument("path")
+    pi.add_argument("--json", action="store_true")
+    pi.add_argument("--base", metavar="SHA", help="also compare this commit of the other machine with HEAD")
+    pi.add_argument("--hash", action="append", metavar="FILE", help="hash these files (relative) instead of the changed ones")
+    sub.add_parser("pack-project", help="the project folder as tar.gz on stdout, without .venv, caches, secrets"
+                   ).add_argument("path")
+    sub.add_parser("unpack-project", help="extract a pack-project stream (stdin) into PATH, overwriting, deleting nothing"
+                   ).add_argument("path")
     sub.add_parser("retire-session", help="move a session's files to moved-backups").add_argument("id")
     sub.add_parser("cswap").add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("add-account")
@@ -578,12 +590,24 @@ def main():
                     sys.exit(f"folder {args.target} does not exist on this machine")
                 out = {"ok": True}
             else:
-                out = sessions.import_session(args.target, json.load(sys.stdin))
+                out = sessions.import_session(args.target, json.load(sys.stdin), args.replace_if_prefix)
         except FileNotFoundError as e:
             sys.exit(f"missing: {e}")
         except (ValueError, OSError, KeyError) as e:
             sys.exit(f"{args.cmd}: {e}")
         print(json.dumps(out))
+    elif args.cmd in ("project-info", "pack-project", "unpack-project"):
+        from perchd import handoff
+
+        try:
+            if args.cmd == "project-info":
+                print(json.dumps(handoff.info(args.path, args.base, args.hash)))
+            elif args.cmd == "pack-project":
+                handoff.pack(args.path, sys.stdout.buffer)
+            else:
+                print(json.dumps({"files": handoff.unpack(args.path, sys.stdin.buffer)}))
+        except (ValueError, OSError, tarfile.TarError) as e:
+            sys.exit(f"{args.cmd}: {e}")
     elif args.cmd == "cswap":
         cmd_cswap(core.load_config(), args.argv)
     elif args.cmd == "add-account":

@@ -232,6 +232,7 @@ question in the key bar: y yes · n (or Esc) no.
 | K | end an idle live session (after y); refused while it works |
 | N | a one-line note on the session, shown dim after its title |
 | M | move the session to another folder, on any machine (see [Moving sessions](#moving-sessions)) |
+| T | send the whole project to another machine (see [Sending a project](#sending-a-project)) |
 | v | preview: conversation / raw terminal screen (live sessions) |
 | PgUp / PgDn | scroll the preview |
 | m, r, - / +, space, u, e, L | same as on the home screen (autorun keys need m) |
@@ -281,6 +282,32 @@ that holds most of the session's work: file paths of Read, Edit and Write
 calls and `cd` targets of Bash calls. It needs at least 3 hits and a majority.
 
 Notes are stored in `hub.json`, keyed by the Claude session id.
+
+## Sending a project
+
+`T` on a project row (home or project screen) sends the folder (with `.git`
+and untracked files) and all its Claude sessions to another machine, from the
+row's machine to the one you pick (a letter key). It never deletes or stops
+anything: the source stays as it is, live sessions keep running there and the
+target gets them as of now. Steps: pick the machine, read the plan (size, new
+or older copy, sessions, what is left out), ⏎ sends, Esc during the copy lets it
+run on in the background; at the end ⏎ resumes the newest session there.
+
+The hub runs `perchd project-info PATH --json` on both machines,
+`perchd pack-project PATH` (tar.gz on stdout) on the source and
+`perchd unpack-project PATH` (stdin) on the target, then `export-session` and
+`import-session --replace-if-prefix` per session (a session already there is replaced only by a longer copy that extends it; if both grew it is kept and the done screen says "N changed on both sides, kept"). The folder goes to the same path; below the source user's home it goes
+below `~` on the target. The data passes through the hub; above 2 GB it refuses.
+
+Left out: `.venv`, `node_modules`, `__pycache__`, `.pytest_cache`, `.pytest_tmp`,
+`.ruff_cache`, `.mypy_cache`, `.env*`, `*.pem`, `*.key`, and the patterns of a
+`.handoff-exclude` file in the folder (one per line, matched with fnmatch on a
+file or folder name or on its path in the project; `#` starts a comment).
+
+It stops, with the reason on screen, when the target already has commits the
+source lacks (it lists up to 3; send from the target first), when the target
+has uncommitted or untracked files that differ from the source's copy (lists up to 3), or when the target folder has
+files and one side is not a git folder.
 
 ## Moving sessions
 

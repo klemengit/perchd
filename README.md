@@ -28,6 +28,8 @@ perchd in the background on each machine. Say it as "perched".
   past one resumes in a new tab. Without either, the hub attaches in place.
 - **Move sessions** to another folder, also to another machine. The transcript
   moves with its subagent files, and a backup stays behind.
+- **Send a project** (`T`) to another machine, folder and sessions, so
+  `claude --resume` goes on there. Nothing is deleted or stopped at the source.
 - **Inbox** for loose one-off questions, with a suggested project per session
   and promote-to-project (new folder, optional `git init`, session moved and
   resumed).
@@ -127,6 +129,7 @@ The key bar at the bottom shows only the actions of the selected row. Press `?` 
 | 0 / 1-9 | all machines / only the n-th machine in hosts.toml |
 | i | inbox |
 | N / M / K | note on a session / move it / end an idle live session |
+| T | send the project on the row (folder with .git, and all its Claude sessions) to another machine; the source stays as it is |
 | v | live session: conversation or raw terminal screen |
 | x / H | forget a closed folder / show hidden folders |
 | m | mark the folder for autorun (again: unmark, settings kept) |
