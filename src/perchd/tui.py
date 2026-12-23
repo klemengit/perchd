@@ -1876,7 +1876,9 @@ class AutorunApp(App):
 
     async def on_event(self, event):
         """Resident hub shown again (focus-in, a key, a click, a resize): refresh at once."""
-        if self.hidden and isinstance(event, (events.AppFocus, events.Key, events.MouseDown, events.Resize)):
+        # a window hub learns it is shown from `perchd show`; parking it may resize it, so no Resize there
+        shows = (events.AppFocus, events.Key, events.MouseDown) + (() if self.window else (events.Resize,))
+        if self.hidden and isinstance(event, shows):
             self.shown()
         await super().on_event(event)
 
