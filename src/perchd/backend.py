@@ -485,6 +485,20 @@ class HcBackend:
                 raise BackendError(f"layout write failed: {e}; not replayed") from e
         raise BackendError("layout kept changing; retry")
 
+    async def _request_focus(self, c, address):
+        """Ask running hc-tui viewers to show `address` (hc-tui 0.1.52+ docs/layout.md "External focus
+        requests"): they read `focus` from the layout only at start. Older hc-tui ignores this document."""
+        for _ in range(self.TRIES):
+            cur = await c.call("doc.get", {"name": "hc-tui-focus"}) or {}
+            req = {"schema": 1, "id": f"perchd-{time.time_ns()}", "target": {"terminal": address}}
+            try:
+                return await c.call("doc.set", {"name": "hc-tui-focus", "value": req,
+                                                "version": cur.get("version", 0)})
+            except RpcError as e:
+                if e.kind != "conflict":
+                    raise BackendError(f"focus request failed: {e}") from e
+        raise BackendError("focus request kept conflicting; retry")
+
     async def focus(self, address):
         """Make hc-tui show `address`: its space, its tab, the pane focused (edit.rs Change::Focus)."""
         async with self.conn() as c:
@@ -510,6 +524,7 @@ class HcBackend:
                 except hcdoc.DocError as e:
                     raise BackendError(str(e)) from e
             await self._update(c, apply)
+            await self._request_focus(c, address)
         _log(["focus", address], 0, f"tab {tab}")
 
     async def open_tab(self, machine, raw_space, cwd, argv):
@@ -578,6 +593,7 @@ class HcBackend:
             except hcdoc.DocError as e:
                 raise BackendError(str(e)) from e
         await self._update(c, apply)
+        await self._request_focus(c, addr)
         return addr
 
     async def kill(self, address):
