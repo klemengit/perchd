@@ -50,8 +50,8 @@ from perchd import core, harness, sessions, window
 from perchd import folders as hubfolders
 from perchd.folders import folder_name, host_of, ts as _ts
 from perchd.theme import THEME
-from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
-                        HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
+from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, mark_match, state_text,
+                        FilterLine, HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
 
 
 HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
@@ -177,7 +177,7 @@ def past_end(app, h, run):
     return None if not run or not run.get("manual") or st.get("window", {}).get("inside", True) else st["config"]["end_time"]
 
 
-def inbox_cells(r, path_width):
+def inbox_cells(r, path_width, query=""):
     """Cells of one inbox session row: title, note / suggestion / prompt, machine, live state, age."""
     lv = r["live"]
     path = Text()
@@ -188,7 +188,8 @@ def inbox_cells(r, path_width):
     if r["title"] and r["prompt"]:
         path.append(r["prompt"], DIM)
     path.truncate(path_width, overflow="ellipsis")
-    return [Text(r["title"] or r["prompt"] or r["sid"][:8], FG if lv else FG_DARK, overflow="ellipsis", no_wrap=True),
+    title = Text(r["title"] or r["prompt"] or r["sid"][:8], FG if lv else FG_DARK, overflow="ellipsis", no_wrap=True)
+    return [mark_match(title, query),
             path, Text(r["machine"] or "local", CYAN if lv else DIM),
             live_text([lv]) if lv else Text("closed", DIM),
             Text("now" if lv else ago(r["seen"]), DIM)]
@@ -376,9 +377,13 @@ class InboxRows:
         self.moved = True
 
     def action_filter(self):
-        f = self.query_one("#filter", Input)
-        f.display = True
-        f.focus()
+        self.query_one(FilterLine).open()
+
+    def on_descendant_focus(self):
+        self.query_one(KeyBar).sync()
+
+    def on_descendant_blur(self):
+        self.query_one(KeyBar).sync()
 
     def on_input_changed(self, ev: Input.Changed):
         if ev.input.id == "filter":
@@ -441,7 +446,7 @@ class HomeScreen(InboxRows, Screen):
               ("a", "all" if self.only_autorun else "only autorun")]
         if len(self.app.hosts) > 1:
             k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
-        if self.query_text or self.query_one("#filter").display:
+        if self.query_text or self.query_one(FilterLine).display:
             k.append(("esc", "cancel filter"))
         if sp:
             k.append(("m", "unmark" if p else "mark for autorun"))
@@ -459,7 +464,7 @@ class HomeScreen(InboxRows, Screen):
 
     HELP = [("move", [("j k", "move"), ("⏎", "latest session of the folder"), ("l →", "its sessions"),
                       ("/", "filter (@machine; in it ↑↓ or ctrl+n/p move, ⏎ opens)"), ("0-9", "one machine, 0 = all"),
-                      ("esc", "cancel filter")]),
+                      ("esc", "stop typing, then clear the filter")]),
             ("this row", [("m", "mark or unmark for autorun"), ("x", "forget a closed folder"), ("- +", "priority"),
                           ("space", "pause"), ("r", "run now"), ("e", "edit"), ("u", "unblock"), ("w", "answer a blocked project"),
                           ("A", "account"),
@@ -483,15 +488,14 @@ class HomeScreen(InboxRows, Screen):
         yield Static(id="crumb", classes="top")
         yield Overview(id="overview")
         with Vertical(id="projbox"):  # the box with the title; the strip and the table share it
+            yield FilterLine()
             yield Static(id="inbox-sum")
             yield Static(id="proj-sum")
             yield Table(id="projects")
-        yield Input(placeholder="filter by name or path, @machine · ↑↓ move, ⏎ opens, esc clears", id="filter")
         yield KeyBar()
 
     def on_mount(self):
         self.rows: list[str] = []
-        self.query_one("#filter").display = False
         try:  # the last machine filter, kept across popup openings
             m = json.loads(core.state("hub_view.json").read_text()).get("machine")
             self.machine = m if m in self.app.hosts else None
@@ -561,7 +565,7 @@ class HomeScreen(InboxRows, Screen):
             t.add_row(Text("inbox", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
             self.rows.append("hdr:inbox")
             for r in ib:
-                cells = inbox_cells(r, cols[1][2])
+                cells = inbox_cells(r, cols[1][2], q)
                 if agent:
                     cells.insert(3, "")
                 t.add_row(*cells, "", "", "")
@@ -570,6 +574,8 @@ class HomeScreen(InboxRows, Screen):
             t.add_row(Text("projects", f"bold {MAGENTA}"), *[""] * (len(cols) - 1))
             self.rows.append("hdr:projects")
         n_proj = n_live = 0
+        base = [self.machine] if self.machine and not at else None  # machines listed without the filter
+        total = len(self.inbox_select(base, "", self.show_all, self.only_closed)[0]) if q else 0
         for sp in folders:
             if app.in_inbox(sp):
                 continue
@@ -582,6 +588,7 @@ class HomeScreen(InboxRows, Screen):
             live = sp.get("agents") is not None or bool(run)
             if self.only_closed and live:
                 continue
+            total += base is None or host_of(sp["machine"]) in base
             if machines is not None and host_of(sp["machine"]) not in machines:
                 continue
             if q and not fuzzy(q, sp["name"], sp["path"], tags=app.harness_tags(sp)):
@@ -591,7 +598,7 @@ class HomeScreen(InboxRows, Screen):
             dim = None if live else DIM
             st = (p["state"] if app.data[h]["ok"] is not False else "offline") if p else None
             gone = "forgotten" if sp.get("forgotten") else "closed"
-            cells = [Text(sp["name"], dim or FG), Text(short_path(sp["path"], cols[1][2]), DIM),
+            cells = [mark_match(Text(sp["name"], dim or FG), q), Text(short_path(sp["path"], cols[1][2]), DIM),
                      Text(sp["machine"] or "local", dim or CYAN),
                      *([Text(" ".join(h.name for h in app.harnesses_in(sp)), dim or FG)] if agent else []),
                      self.live_cell(sp["agents"], run, past_end(app, h, run)) if live else Text(gone, DIM),
@@ -606,6 +613,7 @@ class HomeScreen(InboxRows, Screen):
         line = Text("projects  ", f"bold {MAGENTA}").append(f"{n_proj} folder{'s' if n_proj != 1 else ''}", FG)
         self.query_one("#proj-sum", Static).update(line.append(f", {n_live} live", FG if n_live else DIM))
         t.commit()
+        self.query_one(FilterLine).count(len(ib) + n_proj, total)
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
         else:  # the first row that is not a heading
@@ -616,7 +624,7 @@ class HomeScreen(InboxRows, Screen):
                  if machines is not None else []) + (["closed only"] if self.only_closed else []) + (["autorun only"] if self.only_autorun else [])
         box = self.query_one("#projbox")
         box.border_title = " · ".join(extra)  # only while a filter is on
-        box.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
+        box.border_subtitle = ("" if self.query_text else
                              "no project folders yet" if not self.rows else
                              f"{hidden} older or forgotten hidden (H shows them)" if hidden else "")
         self.query_one(KeyBar).sync()
@@ -690,9 +698,13 @@ class HomeScreen(InboxRows, Screen):
             self.open_inbox(r)
 
     def action_escape(self):
-        if self.query_text or self.query_one("#filter").display:
-            f = self.query_one("#filter", Input)
-            f.value, f.display, self.query_text = "", False, ""
+        line = self.query_one(FilterLine)
+        if line.typing() and self.query_text:  # like nvim: Esc leaves typing, the filter stays
+            self.query_one(DataTable).focus()
+            return self.query_one(KeyBar).sync()
+        if self.query_text or line.display:
+            line.close()
+            self.query_text = ""
             self.moved = False
             self.query_one(DataTable).focus()
             self.refresh_view()
@@ -729,7 +741,7 @@ class InboxScreen(InboxRows, Screen):
 
     HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"),
                       ("/", "filter (@machine; in it ↑↓ or ctrl+n/p move, ⏎ opens)"),
-                      ("0-9", "one machine, 0 = all"), ("esc", "cancel filter")]),
+                      ("0-9", "one machine, 0 = all"), ("esc", "stop typing, then clear the filter")]),
             ("this row", [("N", "note"), ("P", "promote to project"), ("M", "move to a machine"), ("K", "end idle session"),
                           (">", "suggest a project"), ("x", "forget")]),
             ("view", [("o", "only closed"), ("H", "hidden sessions")]),
@@ -753,7 +765,7 @@ class InboxScreen(InboxRows, Screen):
         k += [("/", "filter"), ("o", "all" if self.only_closed else "only closed")]
         if len(self.app.hosts) > 1:
             k.append((f"0-{min(9, len(self.app.hosts))}", "machine"))
-        if self.query_text or self.query_one("#filter").display:
+        if self.query_text or self.query_one(FilterLine).display:
             k.append(("esc", "cancel filter"))
         if self.hidden or self.show_all:
             k.append(("H", "recent only" if self.show_all else "show hidden"))
@@ -761,14 +773,13 @@ class InboxScreen(InboxRows, Screen):
 
     def compose(self) -> ComposeResult:
         yield Static(id="crumb", classes="top")
+        yield FilterLine()
         yield Table(id="inbox")
-        yield Input(placeholder="filter by title, prompt or note, @machine · ↑↓ move, ⏎ opens, esc clears", id="filter")
         yield KeyBar()
 
     def on_mount(self):
         self.rows: list[str] = []
         self.irows = {}
-        self.query_one("#filter").display = False
         home = next(s for s in self.app.screen_stack if isinstance(s, HomeScreen))
         self.machine = home.machine
         self.width_ = 0
@@ -799,13 +810,15 @@ class InboxScreen(InboxRows, Screen):
             machines = [self.machine]
         ib, older = self.inbox_select(machines, q, self.show_all, self.only_closed)
         for r in ib:
-            t.add_row(*inbox_cells(r, cols[1][2]))
+            t.add_row(*inbox_cells(r, cols[1][2], q))
             self.rows.append(r["key"])
             self.irows[r["key"]] = r
         if older:
             t.add_row(Text(f"+{older} more", DIM), Text("H shows them", DIM), *[""] * (len(cols) - 2))
             self.rows.append("hdr:older")
         t.commit()
+        base = [self.machine] if self.machine and not at else None
+        self.query_one(FilterLine).count(len(ib), len(self.inbox_select(base, "", self.show_all, self.only_closed)[0]))
         if keep in self.rows:
             t.move_cursor(row=self.rows.index(keep))
         elif self.rows:
@@ -815,7 +828,7 @@ class InboxScreen(InboxRows, Screen):
                  if machines is not None else []) + (["closed only"] if self.only_closed else [])
         t.border_title = " · ".join(["inbox", *extra])
         folders_ = sorted({r["inbox"] for r in ib})
-        t.border_subtitle = (f"filter: {self.query_text}" if self.query_text else
+        t.border_subtitle = ("" if self.query_text else
                              " · ".join(short_path(x, 40) for x in folders_) if ib else "no inbox sessions")
         self.query_one(KeyBar).sync()
 
@@ -839,9 +852,13 @@ class InboxScreen(InboxRows, Screen):
 
     def action_escape(self):
         """Esc cancels an active filter first, then goes back."""
-        if self.query_text or self.query_one("#filter").display:
-            f = self.query_one("#filter", Input)
-            f.value, f.display, self.query_text = "", False, ""
+        line = self.query_one(FilterLine)
+        if line.typing() and self.query_text:  # like nvim: Esc leaves typing, the filter stays
+            self.query_one(DataTable).focus()
+            return self.query_one(KeyBar).sync()
+        if self.query_text or line.display:
+            line.close()
+            self.query_text = ""
             self.query_one(DataTable).focus()
             self.refresh_view()
         else:
@@ -1466,7 +1483,10 @@ class AutorunApp(App):
     Input { background: $tn-bg-highlight; border: tall $tn-bg-highlight; color: $tn-fg; }
     Input:focus { border: tall $tn-blue; }
     InlinePrompt Input, InlinePrompt Input:focus { border: none; height: 1; padding: 0 1; background: $tn-bg-highlight; }
-    #filter { margin: 0 1; }
+    #projbox FilterLine { padding: 0 1; }
+    InboxScreen FilterLine { padding: 0 2; }
+    #filter, #filter:focus { width: auto; height: 1; border: none; padding: 0; color: $tn-fg;
+        background: transparent; background-tint: $tn-bg 0%; }
     Toast { background: $tn-bg-highlight; color: $tn-fg; padding: 0 1; }
     Toast.-information { border-left: outer $tn-blue; }
     Toast.-warning { border-left: outer $tn-yellow; }
@@ -1848,8 +1868,7 @@ class AutorunApp(App):
         for old in home.query(InlinePrompt):
             old.remove()
         if isinstance(home, HomeScreen):
-            f = home.query_one("#filter", Input)
-            f.value, f.display = "", False
+            home.query_one(FilterLine).close()
             home.query_text, home.moved, home.show_all, home.only_closed, home.only_autorun = "", False, False, False, False
             home.query_one(DataTable).focus()
             home.refresh_view()

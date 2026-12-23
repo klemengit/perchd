@@ -8,7 +8,8 @@ import pytest
 
 from perchd import backend as hc
 from perchd import core
-from perchd.tui import AutorunApp, DataTable, ProjectScreen
+from perchd import tui
+from perchd.tui import AutorunApp, DataTable, FilterLine, KeyBar, ProjectScreen, Static
 
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -128,3 +129,86 @@ def test_filter_moves_and_opens_while_typing(home, monkeypatch):
             return first, second
     first, second = asyncio.run(go())
     assert {first, second} == {"local:/p/alpha", "local:/p/alps"} and opened == [second]
+
+
+def test_filter_line_count_and_hidden_when_empty(home, monkeypatch):
+    """The filter line is hidden until /, counts the matches and hides again on Esc, on both list screens."""
+    async def snapshot(self):
+        return {"doc": None, "apps": {}, "terminals": []}
+    monkeypatch.setattr(hc.HcBackend, "snapshot", snapshot)
+    (home.parent / "perchd/config/hosts.toml").write_text('hosts = ["local"]\n')
+    status = core.status("local")
+
+    async def call(self, host, *args, **kw):
+        if args[:1] == ("status",):
+            return True, json.dumps(status)
+        if args[:2] == ("sessions", "--recent"):
+            return True, json.dumps([{"path": p, "last_activity": NOW, "sessions": 1}
+                                     for p in ("/p/alpha", "/p/alps", "/p/beta")])
+        return False, "not faked"
+    monkeypatch.setattr(AutorunApp, "call", call)
+
+    async def go():
+        app = AutorunApp()
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause(0.5)
+            for screen in ("home", "inbox"):
+                if screen == "inbox":
+                    await pilot.press("i")
+                    await pilot.pause(0.2)
+                line = app.screen.query_one(FilterLine)
+                count = line.query_one("#filter-count", Static)
+                assert not line.display
+                await pilot.press("slash", "a", "l")
+                await pilot.pause(0.2)
+                assert line.display
+                assert str(count.render()).strip() == ("2 of 3 match" if screen == "home" else "0 of 0 match")
+                assert "type filter" in app.screen.query_one(KeyBar).render().plain
+                await pilot.press("escape")  # stops typing, the filter stays
+                await pilot.pause(0.2)
+                assert line.display and "type filter" not in app.screen.query_one(KeyBar).render().plain
+                await pilot.press("escape")  # clears it
+                await pilot.pause(0.2)
+                assert not line.display and "type filter" not in app.screen.query_one(KeyBar).render().plain
+                await pilot.press("slash")
+                await pilot.pause(0.1)
+                app.screen.query_one(tui.DataTable).focus()  # left empty: hidden again
+                await pilot.pause(0.2)
+                assert not line.display
+    asyncio.run(go())
+
+
+def test_esc_stops_typing_then_clears(home, monkeypatch):
+    """nvim style: Esc leaves the filter field but keeps the filter (j/k act on the results); Esc again clears."""
+    async def snapshot(self):
+        return {"doc": None, "apps": {}, "terminals": []}
+    monkeypatch.setattr(hc.HcBackend, "snapshot", snapshot)
+    (home.parent / "perchd/config/hosts.toml").write_text('hosts = ["local"]\n')
+    status = core.status("local")
+    folders = ["/p/alpha", "/p/alps", "/p/beta"]
+
+    async def call(self, host, *args, **kw):
+        if args[:1] == ("status",):
+            return True, json.dumps(status)
+        if args[:2] == ("sessions", "--recent"):
+            return True, json.dumps([{"path": p, "last_activity": NOW, "sessions": 1} for p in folders])
+        return False, "not faked"
+    monkeypatch.setattr(AutorunApp, "call", call)
+
+    async def go():
+        app = AutorunApp()
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause(0.5)
+            await pilot.press("slash", "a", "l", "p", "escape")
+            await pilot.pause(0.2)
+            s = app.screen
+            kept = (s.query_text, s.query_one("#filter").has_focus)
+            await pilot.press("j")  # a normal-mode key: moves, types nothing
+            moved = (s.query_one("#filter").value, s.space()["key"])
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+            return kept, moved, s.query_text, s.query_one(FilterLine).display
+    kept, moved, after, shown = asyncio.run(go())
+    assert kept == ("alp", False)
+    assert moved[0] == "alp" and moved[1] in ("local:/p/alpha", "local:/p/alps")
+    assert after == "" and not shown

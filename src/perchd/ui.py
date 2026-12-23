@@ -54,6 +54,46 @@ def limits_text(lim):
     return t
 
 
+def mark_match(text, query):
+    """Make the first case-insensitive occurrence of `query` in the Text yellow bold; returns it."""
+    i = text.plain.lower().find(query) if query else -1
+    if i >= 0:
+        text.stylize(f"bold {AMBER}", i, i + len(query))
+    return text
+
+
+class FilterLine(Horizontal):
+    """The one-line filter above a list: '/ text   N of M match', hidden while empty and not focused."""
+
+    DEFAULT_CSS = ("FilterLine { display: none; height: 1; } FilterLine Static { width: auto; } "
+                   "#filter-count { padding-left: 3; }")
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text("/ ", f"bold {AMBER}"))
+        yield Input(id="filter")
+        yield Static(id="filter-count")
+
+    def open(self):
+        self.display = True
+        self.query_one(Input).focus()
+
+    def typing(self):
+        """The filter field has the focus (insert mode)."""
+        return self.display and self.query_one(Input).has_focus
+
+    def close(self):
+        self.query_one(Input).value = ""
+        self.display = False
+
+    def count(self, shown, total):
+        self.query_one("#filter-count", Static).update(Text(f"{shown} of {total} match", DIM))
+
+    def on_descendant_blur(self):
+        # not when the whole app loses focus: Textual then gives the field its focus back
+        if self.app.app_focus and not self.query_one(Input).value:
+            self.display = False
+
+
 def bar(value, maxv, width, marker=None, color=None):
     """A thin bar: track in bg_highlight, fill coloured by level (or `color`), pace marker in fg_dark."""
     frac = 0.0 if value is None else min(max(value / maxv, 0.0), 1.0)
@@ -159,8 +199,13 @@ NAV_KEYS = {"j k", "h", "l", "⏎", "l ⏎", "h ⌫", "esc h", "←", "→", "�
 COMMON_KEYS = {"q", "esc", "/", "i", "o", "a", "b", "c", "s", "S", "p", "R"}
 
 
+FILTER_KEYS = [("type", "filter"), ("↑↓", "move"), ("⏎", "open"), ("esc", "stop typing")]
+
+
 class KeyBar(Static):
     """Key hints that wrap onto as many lines as the width needs.
+
+    While the filter field has the focus it shows the keys of typing there.
 
     Reads the screen's `KEYS`: a list of (key, label) in display order. It
     shows only the actions of the cursor row and the screen: it drops the
@@ -193,9 +238,12 @@ class KeyBar(Static):
             t = Text().append(ask[0], FG).append("  ")
             t.append("y", BLUE).append(" yes", DIM).append(" · ", DARK3).append("n", BLUE).append(" no", DIM)
             return t
-        items = [kl for kl in getattr(self.screen, "KEYS", []) if kl[0] not in NAV_KEYS | COMMON_KEYS
-                 and not kl[0].startswith("0-") and kl[1] != "close"]
-        items.append(("?", "keys"))
+        if getattr(self.screen.focused, "id", None) == "filter":
+            items = FILTER_KEYS
+        else:
+            items = [kl for kl in getattr(self.screen, "KEYS", []) if kl[0] not in NAV_KEYS | COMMON_KEYS
+                     and not kl[0].startswith("0-") and kl[1] != "close"]
+            items.append(("?", "keys"))
         width = max(20, self.content_size.width or self.app.size.width - 2)
         t, used = Text(), 0
         for key, label in items:
