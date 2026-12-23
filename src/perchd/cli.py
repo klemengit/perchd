@@ -297,7 +297,7 @@ def version():
 def deploy(host, timer=False):
     """Build a wheel from this checkout, copy it to `host` and install it there with `uv tool install`.
 
-    Only ssh and scp are used; the host needs uv in ~/.local/bin. With
+    Only ssh and scp are used; the host needs uv on PATH or in ~/.local/bin. With
     `timer`, `perchd install-timer` runs there too. `perchd migrate` runs
     there first: it moves an old autorun config and state and replaces old
     autorun systemd units with perchd ones in the same timer state.
@@ -312,7 +312,8 @@ def deploy(host, timer=False):
     print(f"local:  perchd {version()} -> {whl.name}", flush=True)
     remote = f"/tmp/{whl.name}"
     subprocess.run(["scp", "-q", str(whl), f"{host}:{remote}"], check=True)
-    cmd = (f"$HOME/.local/bin/uv tool install --force --quiet {remote} && rm -f {remote}"
+    uv = "$(command -v uv || echo $HOME/.local/bin/uv)"  # ~/.local/bin is often not on a non-login PATH
+    cmd = (f"{uv} tool install --force --quiet {remote} && rm -f {remote}"
            f" && $HOME/.local/bin/perchd migrate --as {shlex.quote(host)}"
            f" && echo \"{host}: perchd $($HOME/.local/bin/perchd version)\"")
     if timer:
