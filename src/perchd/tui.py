@@ -2104,13 +2104,15 @@ class AutorunApp(App):
         self.run_worker(self._refresh(), group="fetch", exclusive=True)
 
     async def _refresh(self):
-        await asyncio.gather(self.fetch_live(), *(self.fetch(h) for h in self.hosts))
+        """Every host on its own: its status, then (when it answered) its sessions, tokens and inbox.
+        An offline host waits for its ssh timeout without holding up the others."""
+        async def host(h):
+            await self.fetch(h)
+            if self.data[h]["ok"]:
+                await asyncio.gather(self.fetch_summary(h), self.fetch_recent(h), self.fetch_inbox(h))
+        await asyncio.gather(self.fetch_live(), *(host(h) for h in self.hosts))
         self.updated = time.time()
         self.changed()
-        self.save_cache()
-        await asyncio.gather(*(self.fetch_summary(h) for h in self.online()),
-                             *(self.fetch_recent(h) for h in self.online()),
-                             *(self.fetch_inbox(h) for h in self.online()))
         self.save_cache()
 
     def save_cache(self):
