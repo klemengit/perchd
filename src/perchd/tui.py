@@ -1498,6 +1498,7 @@ class AutorunApp(App):
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
         self.client_override = client  # --client: beats hosts.toml `client`
         self.backend = hc.HcBackend(cfg["hc_cmd"], cfg["herdr_app_cmd"], client or cfg["client"])
+        self.backend.defer_focus = popup and not resident
         self.view_settings(cfg)
         self.data = {h: {"status": None, "ok": None, "error": None} for h in self.hosts}
         self.summ: dict = {}      # host -> {project: {tokens_today, last_activity, sessions}}

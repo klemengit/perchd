@@ -17,9 +17,11 @@ document the way hc-tui writes them (see hcdoc.py); hc-tui follows a new
 
 import asyncio
 import json
+import os
 import re
 import shlex
 import subprocess
+import sys
 import time
 from collections import Counter
 from datetime import datetime
@@ -272,6 +274,9 @@ class HcBackend:
         self.app_cmd = shlex.split(app_cmd)
         self.client_setting = client if client in self.CLIENTS else "auto"
         self._app_seen = (0.0, False)  # (monotonic time, a herdr app window answers)
+        # set by an hc-tui popup hub: hc-tui drops focus requests while a popup is open, so send them
+        # from a detached child once this process (and with it the popup) is gone
+        self.defer_focus = False
 
     def conn(self):
         return Conn(self.cmd)
@@ -488,6 +493,12 @@ class HcBackend:
     async def _request_focus(self, c, address):
         """Ask running hc-tui viewers to show `address` (hc-tui 0.1.52+ docs/layout.md "External focus
         requests"): they read `focus` from the layout only at start. Older hc-tui ignores this document."""
+        if self.defer_focus:
+            code = "import sys; from perchd.backend import _deferred_focus; _deferred_focus(sys.argv[1:])"
+            subprocess.Popen([sys.executable, "-c", code, str(os.getpid()), address, *self.cmd],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            return
         for _ in range(self.TRIES):
             cur = await c.call("doc.get", {"name": "hc-tui-focus"}) or {}
             req = {"schema": 1, "id": f"perchd-{time.time_ns()}", "target": {"terminal": address}}
@@ -641,3 +652,26 @@ class HcBackend:
             raise BackendError(f"hc attach: {e}") from e
         _log(argv, rc, "")
         return rc
+
+
+def _deferred_focus(argv):
+    """Child of a popup hub: wait until the hub (argv[0], a pid) exits and hc-tui closes the popup,
+    then write the focus request for argv[1] with the hc command argv[2:]."""
+    pid, address, cmd = int(argv[0]), argv[1], argv[2:]
+    for _ in range(600):  # at most a minute
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    time.sleep(0.3)  # hc-tui closes the popup after its command exits
+
+    async def go():
+        b = HcBackend(" ".join(shlex.quote(x) for x in cmd))
+        async with b.conn() as c:
+            await b._request_focus(c, address)
+    try:
+        asyncio.run(go())
+        _log(["focus-request", address], 0, "after the popup closed")
+    except Exception as e:  # noqa: BLE001
+        _log(["focus-request", address], None, str(e))
