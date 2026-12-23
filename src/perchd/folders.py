@@ -99,11 +99,24 @@ def folder_rows(folders, live, status, online, recent_days=RECENT_DAYS):
             if p.get("marked", True) and not p.get("archived"):
                 entry(folders, None if h == "local" else h, p["path"])
     cutoff = datetime.now(timezone.utc).timestamp() - recent_days * 86400
+    alias = {}  # key of a symlinked local folder -> key of the remembered folder it points to
+    for key, f in folders.items():
+        if not f.get("machine") and not live.get(key):
+            real = os.path.realpath(f["path"])
+            target = next((k for k, o in folders.items() if k != key and not o.get("machine") and o["path"] == real), None)
+            if target:
+                alias[key] = target
     for key, f in folders.items():
         lf = live.get(key)
         if not lf and not f.get("machine") and not exists(f["path"]):
             continue  # a folder on this machine that is gone (moved or deleted): nothing to open there
-        seen = max(filter(None, (f.get("last_seen"), f.get("last_activity"))), default=None, key=ts)
+        if key in alias:
+            continue  # ~/x -> /data/x: listed once, under the real path
+        times = [f.get("last_seen"), f.get("last_activity")]
+        for a, t in alias.items():
+            if t == key:
+                times += [folders[a].get("last_seen"), folders[a].get("last_activity")]
+        seen = max(filter(None, times), default=None, key=ts)
         if lf:
             vis = bool(lf["agents"]) or not is_home(f["path"]) or bool(f.get("last_activity"))
         else:

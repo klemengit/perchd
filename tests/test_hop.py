@@ -181,3 +181,14 @@ def test_gone_local_folder_is_not_listed(monkeypatch):
            "local:/here/y": {"name": "y", "path": "/here/y", "machine": None, "last_activity": "2099-01-01T00:00:00+00:00"}}
     rows = folders.folder_rows(mem, {}, {}, set())
     assert [r["path"] for r in rows] == ["/here/y"]
+
+
+def test_symlinked_folder_is_listed_once(tmp_path):
+    from perchd import folders
+    real = tmp_path / "assistant"; real.mkdir()
+    link = tmp_path / "link"; link.symlink_to(real)
+    mem = {f"local:{real}": {"name": "assistant", "path": str(real), "machine": None, "last_activity": "2099-01-01T00:00:00+00:00"},
+           f"local:{link}": {"name": "assistant", "path": str(link), "machine": None, "last_activity": "2099-01-02T00:00:00+00:00"}}
+    rows = folders.folder_rows(mem, {}, {}, set())
+    assert [r["path"] for r in rows] == [str(real)]
+    assert rows[0]["seen"] == "2099-01-02T00:00:00+00:00"
