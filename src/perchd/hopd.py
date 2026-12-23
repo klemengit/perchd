@@ -555,7 +555,8 @@ class Hop:
         tabw = max([len(tab_strip(it, room - 2 - keep)[1]) for it in self.items] + [0])
         tabcol = tabw + 2 if tabw else 0
         descw = max(min(room - tabcol, longest), 0)
-        width = max(namew + keyw + 6 + tabcol + (descw + 2 if descw else 0), maxw)
+        width = maxw  # the popup has a fixed size: long names and tabs squeeze the description, never overflow
+        namew = max(min(namew, width - keyw - 8 - tabcol - AGEW), 8)
         descw = max(width - namew - keyw - 8 - tabcol - AGEW, 0)
         lines = []
         sel_line = 0
@@ -599,7 +600,8 @@ class Hop:
                     lines.append(f"\x1b[90m{head}{'─' * (width - len(head) - 1)}\x1b[0m")
                 last_machine = it["machine"]
                 name = clip(it["label"], namew).ljust(namew)
-                jump, pad = it["jump"], " " * (keyw - len(jump))
+                jump = it["jump"]
+                pad = " " * (keyw - len(jump))
                 when = f"\x1b[90m{age(it['since']):>{AGEW}}\x1b[0m"
                 gap = " " * (width - namew - keyw - 6 - AGEW)  # the tabs and description columns, empty
                 if not jump.startswith(self.typed):
