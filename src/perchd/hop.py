@@ -14,6 +14,7 @@ binds poke the resident process over a unix socket, and it only shows itself.
   hop dump      print the current list as JSON (debugging)
 
 Settings: ~/.config/hop/config.toml, read each time the list opens.
+  start = "current"    Alt+Space starts on the space you are on (the default)
   start = "previous"   Alt+Space starts on the space you were on before (Enter swaps back)
   start = "waiting"    starts on a space waiting for you, else on the current one
 """

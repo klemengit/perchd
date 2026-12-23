@@ -841,10 +841,13 @@ class Hop:
                 if self.is_hctui(c):
                     self.hct, self.hct_title = c["address"], c.get("title") or ""
         cur = self.current_index()
-        if setting("start", "previous") == "waiting":
+        start = setting("start", "current")
+        if start == "waiting":
             first = next((i for i, it in enumerate(self.items) if it["state"] == "waiting" and i != cur), None)
-        else:  # Enter swaps back to the previous space
+        elif start == "previous":  # Enter swaps back to the previous space
             first = next((i for i, it in enumerate(self.items) if it["key"] == self.prev_space and i != cur), None)
+        else:  # "current": the cursor starts on the space you are on
+            first = None
         self.cursor = first if first is not None else (cur or 0)
         self.mode = "pick"
         self.had_focus = False

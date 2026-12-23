@@ -233,7 +233,7 @@ end)
 Settings are in `~/.config/hop/config.toml`, read each time the list opens:
 
 ```toml
-start = "previous"   # or "waiting": start on a space that needs you, else the current one
+start = "current"    # or "previous" (Enter swaps back) or "waiting" (a space that needs you)
 ```
 
 The log is `~/.local/state/hop/hop.log`. After an update, run `hop stop` and then
