@@ -576,9 +576,9 @@ class Hop:
                 lines.append(f"\x1b[90m{head}{'─' * (width - len(head) - 1)}\x1b[0m")
             last_machine = it["machine"]
             g = f"\x1b[{SGR[it['state']]}m{GLYPH[it['state']]}\x1b[0m"
-            mark = "\x1b[1;94m▌\x1b[0m" if i == cur else " "
-            # the space you are on says so; others say how long ago their state changed
-            when = "\x1b[1;94m  here\x1b[0m" if i == cur else f"\x1b[90m{age(it['since']):>{AGEW}}\x1b[0m"
+            # the row you move to gets the thin bar; the space you are on gets the background
+            mark = "\x1b[1;94m▌\x1b[0m" if i == sel and self.mode == "pick" else " "
+            when = f"\x1b[90m{age(it['since']):>{AGEW}}\x1b[0m"
             name = clip(it["label"], namew).ljust(namew)
             strip, plain = tab_strip(it, tabw)
             fill = " " * (tabw - len(plain))
@@ -589,14 +589,15 @@ class Hop:
             if self.typed and jump.startswith(self.typed):  # typed letters faint, the next one bright
                 key = f"\x1b[2;33m{self.typed}\x1b[22;1m{jump[len(self.typed):]}"
             body = f" {key}\x1b[0m{pad} {g} \x1b[1m{name}\x1b[22m{tabs}  \x1b[90m{desc}\x1b[0m"
-            if i == sel:
-                body = (f"\x1b[48;5;237m {key}\x1b[22;39m{pad} {g}\x1b[48;5;237m \x1b[1;97m{name}\x1b[22;39m"
+            if i == cur:
+                gb = g.replace("\x1b[0m", "\x1b[0;48;5;237m")  # the glyph keeps the row's background
+                body = (f"\x1b[48;5;237m {key}\x1b[22;39m{pad} {gb}\x1b[48;5;237m \x1b[1;97m{name}\x1b[22;39m"
                         f"{tabs}  \x1b[37m{desc}\x1b[39m")
             if not jump.startswith(self.typed):  # cannot be reached with what is typed: all grey
-                bg = "\x1b[48;5;237m" if i == sel else ""
+                bg = "\x1b[48;5;237m" if i == cur else ""
                 tabs = f"  {plain}{fill}" if tabw else ""
                 body = f"{bg}\x1b[2;90m {jump}{pad} {GLYPH[it['state']]} {name}{tabs}  {desc}"
-            lines.append(f"{mark}{body}\x1b[0m{when}")
+            lines.append(f"{mark}{body}{when}\x1b[0m")
             if i == sel:
                 sel_line = len(lines) - 1
         if not self.items:
@@ -620,9 +621,10 @@ class Hop:
                 else:
                     body = f" \x1b[1;33m{jump}\x1b[0m{pad}   \x1b[90m{name}{gap}"
                 if i == sel:
-                    body = "\x1b[48;5;237m" + body.replace("\x1b[0m", "\x1b[0;48;5;237m").replace("\x1b[90m", "\x1b[37m")
+                    body = body.replace("\x1b[90m", "\x1b[37m")
                     sel_line = len(lines)
-                lines.append(f" {body}\x1b[0m{when}")
+                mark = "\x1b[1;94m▌\x1b[0m" if i == sel else " "
+                lines.append(f"{mark}{body}\x1b[0m{when}")
             if self.closed is None:
                 lines.append("\x1b[90m   no perchd data yet\x1b[0m")
             elif not self.closed:
