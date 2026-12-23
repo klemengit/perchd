@@ -372,7 +372,14 @@ class InboxRows:
             self.moved = True
             t.move_cursor(row=i)
 
+    FILTER_MOVE = {"up": -1, "down": 1, "ctrl+p": -1, "ctrl+n": 1}  # not ctrl+j/k: herdr switches agents with them
+
     def on_key(self, ev):
+        """While typing in the filter, up/down and ctrl+n/p move the cursor in the results."""
+        if ev.key in self.FILTER_MOVE and self.query_one("#filter").has_focus:
+            ev.stop()
+            ev.prevent_default()
+            return self.action_cursor(self.FILTER_MOVE[ev.key])
         if ev.key in ("up", "down", "pageup", "pagedown", "home", "end"):
             self.moved = True
 
@@ -462,7 +469,8 @@ class HomeScreen(InboxRows, Screen):
                     ("q", "close")]
 
     HELP = [("move", [("j k", "move"), ("⏎", "latest session of the folder"), ("l →", "its sessions"),
-                      ("/", "filter (@machine)"), ("0-9", "one machine, 0 = all"), ("esc", "cancel filter")]),
+                      ("/", "filter (@machine; in it ↑↓ or ctrl+n/p move, ⏎ opens)"), ("0-9", "one machine, 0 = all"),
+                      ("esc", "cancel filter")]),
             ("this row", [("m", "mark or unmark for autorun"), ("x", "forget a closed folder"), ("- +", "priority"),
                           ("space", "pause"), ("r", "run now"), ("e", "edit"), ("u", "unblock"), ("w", "answer a blocked project"),
                           ("A", "account"),
@@ -489,7 +497,7 @@ class HomeScreen(InboxRows, Screen):
             yield Static(id="inbox-sum")
             yield Static(id="proj-sum")
             yield Table(id="projects")
-        yield Input(placeholder="filter by name or path, @machine (esc clears)", id="filter")
+        yield Input(placeholder="filter by name or path, @machine · ↑↓ move, ⏎ opens, esc clears", id="filter")
         yield KeyBar()
 
     def on_mount(self):
@@ -674,9 +682,8 @@ class HomeScreen(InboxRows, Screen):
         return self.app.marked(sp) if sp else (None, None)
 
     def action_open(self):
-        """Enter: the folder's latest session (see AutorunApp.open_latest); an inbox row opens as before."""
-        if self.query_one("#filter").has_focus:
-            return self.query_one(DataTable).focus()
+        """Enter: the folder's latest session (see AutorunApp.open_latest); an inbox row opens as before.
+        Also while typing in the filter: it opens the selected result."""
         sp = self.space()
         if sp:
             return self.app.open_latest(sp["key"])
@@ -731,7 +738,8 @@ class InboxScreen(InboxRows, Screen):
         *(Binding(str(i), f"machine({i})", show=False) for i in range(10)),
     ]
 
-    HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"), ("/", "filter (@machine)"),
+    HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"),
+                      ("/", "filter (@machine; in it ↑↓ or ctrl+n/p move, ⏎ opens)"),
                       ("0-9", "one machine, 0 = all"), ("esc", "cancel filter")]),
             ("this row", [("N", "note"), ("P", "promote to project"), ("M", "move to a machine"), ("K", "end idle session"),
                           (">", "suggest a project"), ("x", "forget")]),
@@ -765,7 +773,7 @@ class InboxScreen(InboxRows, Screen):
     def compose(self) -> ComposeResult:
         yield Static(id="crumb", classes="top")
         yield Table(id="inbox")
-        yield Input(placeholder="filter by title, prompt or note, @machine (esc clears)", id="filter")
+        yield Input(placeholder="filter by title, prompt or note, @machine · ↑↓ move, ⏎ opens, esc clears", id="filter")
         yield KeyBar()
 
     def on_mount(self):
@@ -836,8 +844,6 @@ class InboxScreen(InboxRows, Screen):
         self.refresh_view()
 
     def action_open(self):
-        if self.query_one("#filter").has_focus:
-            return self.query_one(DataTable).focus()
         r = self.inbox_cur()
         if r:
             self.open_inbox(r)

@@ -91,3 +91,40 @@ def test_sessions_open_with_the_projects_claude_args(home):
     key = app.entry(None, str(path))["key"]
     app.data["local"] = {"status": json.loads(json.dumps(st)), "ok": True, "error": None}
     assert app.session_argv(key, {"id": "S"}) == ["claude", "--permission-mode", "plan", "--resume", "S"]
+
+
+def test_filter_moves_and_opens_while_typing(home, monkeypatch):
+    """/ then text: up/down and ctrl+n/p move in the results, Enter opens the selected one."""
+    async def snapshot(self):
+        return {"doc": None, "apps": {}, "terminals": []}
+    monkeypatch.setattr(hc.HcBackend, "snapshot", snapshot)
+    (home.parent / "perchd/config/hosts.toml").write_text('hosts = ["local"]\n')
+    status = core.status("local")
+    folders = ["/p/alpha", "/p/alps", "/p/beta"]
+
+    async def call(self, host, *args, **kw):
+        if args[:1] == ("status",):
+            return True, json.dumps(status)
+        if args[:2] == ("sessions", "--recent"):
+            return True, json.dumps([{"path": p, "last_activity": NOW, "sessions": 1} for p in folders])
+        return False, "not faked"
+    monkeypatch.setattr(AutorunApp, "call", call)
+    opened = []
+    monkeypatch.setattr(AutorunApp, "open_latest", lambda self, key: opened.append(key))
+
+    async def go():
+        app = AutorunApp()
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause(0.5)
+            await pilot.press("slash", "a", "l", "p")
+            await pilot.pause(0.2)
+            first = app.screen.space()["key"]
+            await pilot.press("down")
+            second = app.screen.space()["key"]
+            await pilot.press("ctrl+p", "ctrl+n")
+            assert app.screen.query_one("#filter").value == "alp"  # the moves typed nothing
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            return first, second
+    first, second = asyncio.run(go())
+    assert {first, second} == {"local:/p/alpha", "local:/p/alps"} and opened == [second]
