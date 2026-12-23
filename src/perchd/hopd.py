@@ -243,11 +243,8 @@ def build(terms, doc):
         sp["created"] = min(sp["created"], t.get("created_ms") or 0)
         sp["tabs"].setdefault(tab_local_of(t), []).append(t)
     out = []
-    first = {}  # machine -> age of its oldest space: the order of the machine groups
-    for sp in spaces.values():
-        first[sp["machine"]] = min(first.get(sp["machine"], sp["created"]), sp["created"])
-    for sp in sorted(spaces.values(), key=lambda s: (s["machine"] is not None, first[s["machine"]],
-                                                    s["machine"] or "", s["created"])):
+    # local first, then the other machines by name: the order hc-tui's Alt+Up/Down steps through
+    for sp in sorted(spaces.values(), key=lambda s: (s["machine"] is not None, s["machine"] or "", s["created"])):
         a = adoptions.get(sp["key"]) or {}
         # hc-tui names a space after its terminal's folder now, unless you renamed it
         # (the adoption's saved name goes stale when the session moves folders).
@@ -527,13 +524,25 @@ class Hop:
 
     # ---------- where you are
     def current_index(self):
-        """The space hc-tui shows: its window title names it; the focused terminal settles twins."""
-        name = self.hct_title.split(": ", 1)[1] if ": " in self.hct_title else None
+        """The space hc-tui shows. Its window title, "{hostname}: {workspace}", names it by its label
+        (no "@machine"); between twins on two machines the focused terminal decides, else the title's
+        hostname (the machine's OS name: ours or blank for here), else the twin nearest the focused one,
+        since the layout's focus can lag one Alt+Up/Down step behind the title."""
+        host, sep, name = self.hct_title.partition(": ")
         focus = self.doc.get("focus")
         by_focus = next((i for i, it in enumerate(self.items) if focus in it["members"]), None)
-        if name is None or (by_focus is not None and self.items[by_focus]["name"] == name):
+        if not sep:
             return by_focus
-        return next((i for i, it in enumerate(self.items) if it["name"] == name), by_focus)
+        same = [i for i, it in enumerate(self.items) if it["label"] == name]
+        if not same or by_focus in same:
+            return by_focus
+        if len(same) > 1 and host:
+            here = [i for i in same if (self.items[i]["machine"] is None) == (host == HOST)]
+            same = here or same
+        if len(same) > 1 and by_focus is not None:
+            n = len(self.items)
+            return min(same, key=lambda i: min((i - by_focus) % n, (by_focus - i) % n))
+        return same[0]
 
     # ---------- drawing (our own tty, inside the foot window)
     def draw(self):

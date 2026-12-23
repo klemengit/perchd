@@ -143,3 +143,32 @@ def test_closed_keys_stay_short_with_many_twins():
     assert max(map(len, js)) <= 2
     allk = js + reserved
     assert not any(i != j and b.startswith(a) for i, a in enumerate(allk) for j, b in enumerate(allk))
+
+
+# ---------------------------------------------------------------- where you are (Alt+Up/Down)
+def test_current_space_tells_twins_apart_by_machine():
+    """just-mail here and just-mail on x1: the hc-tui title names only "just-mail"; stepping
+    perchd → just-mail @x1 → server @x1 must highlight in list order, not the local twin."""
+    def t(addr, space, cwd):
+        return {"address": addr, "created_ms": int(addr.rsplit("t", 1)[1]), "cwd": cwd,
+                "status": {"state": "idle"}, "labels": {"herdr.space": space}}
+    terms = [t("t1", "a", "/p/just-mail"), t("t2", "e", "/p/sdypy"), t("t5", "b", "/p/perchd"),
+             t("x1/t3", "c", "/p/just-mail"), t("x1/t4", "d", "/p/server")]
+    h = hop.Hop()
+    h.terms = terms
+    h.spaces, h.items = hop.build(terms, {})
+    names = [it["name"] for it in h.items]
+    assert names == ["just-mail", "sdypy", "perchd", "just-mail @x1", "server @x1"], names
+
+    def at(title, focus):
+        h.hct_title, h.doc = title, {"focus": focus}
+        return h.current_index()
+
+    assert at(": just-mail", "x1/t3") == 3          # focus settles the twin
+    assert at(": just-mail", "t5") == 3             # focus one step behind (on perchd): nearest twin
+    assert at("x1-host: just-mail", "t2") == 3      # a foreign hostname beats the nearer local twin
+    assert at(f"{hop.HOST}: just-mail", "x1/t3") == 3  # focus still wins over the title's host
+    assert at(f"{hop.HOST}: just-mail", "x1/t4") == 0  # stale focus on x1: our hostname picks the local twin
+    assert at(": server", "x1/t3") == 4             # the title wins over a lagging focus
+    assert at(": just-mail", "t1") == 0
+    assert at(": perchd", "t1") == 2
