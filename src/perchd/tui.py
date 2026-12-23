@@ -1839,6 +1839,11 @@ class AutorunApp(App):
         """
         async def go():
             if source_stamp() != self.src_stamp:
+                if self.window and getattr(self, "after_jump", False) and self.win and self.win.addr:
+                    try:  # quitting for new code: still hand the keyboard to hc-tui
+                        await self.win.focus_class("hc-tui")
+                    except window.WindowError:
+                        pass
                 return self.exit_now()
             if self.window:
                 try:
@@ -1847,6 +1852,12 @@ class AutorunApp(App):
                     await self.win.park()
                 except window.WindowError:
                     return self.exit_now()
+                if getattr(self, "after_jump", False):
+                    self.after_jump = False
+                    try:
+                        await self.win.focus_class("hc-tui")
+                    except window.WindowError:
+                        pass
                 self.hidden = True
                 return await self.reset_view()
             if await asyncio.to_thread(self.backend.client, True) != "herdr-app":
@@ -2319,6 +2330,7 @@ class AutorunApp(App):
             except hc.BackendError as e:
                 return self.notify(str(e), severity="error", timeout=8)
             if self.popup:
+                self.after_jump = True  # a window hub hands the keyboard to hc-tui once it is parked
                 return self.action_close()  # resident: hides
             self.notify(msg)
             self.action_refresh()

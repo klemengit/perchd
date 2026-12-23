@@ -178,6 +178,13 @@ class Window:
                                  f"window = {self._win()} }})")
         await self.hypr.dispatch(f"hl.dsp.focus({{ window = {self._win()} }})")
 
+    async def focus_class(self, cls):
+        """Focus the first window of class `cls` (hc-tui after a jump). Raises WindowError."""
+        for c in await self.hypr.j("clients") or []:
+            if c.get("class") == cls and c.get("address"):
+                return await self.hypr.dispatch(f"hl.dsp.focus({{ window = {lua_str('address:' + c['address'])} }})")
+        raise WindowError(f"no {cls} window")
+
     async def park(self):
         """Move the window to special:perchd. Raises WindowError."""
         if not self.addr:
