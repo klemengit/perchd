@@ -179,6 +179,62 @@ hl.bind("SUPER + P", hl.dsp.exec_cmd(perchd_bin .. " show"))
 opens one. After an update of perchd, q ends the old hub and the next
 `perchd show` starts the new one.
 
+## hop
+
+`hop` is a second command in this package: an instant space switcher for hc-tui
+on Hyprland. One resident process waits in its own foot window (app-id `hop`) in
+the hidden workspace `special:hop`. A key press only pokes it over a unix socket,
+so the list shows at once. It needs foot, Hyprland (Lua config) and herdr-core
+(`hc`).
+
+| Command | What it does |
+|---|---|
+| `hop step` | Alt+Up/Down: show the list while Alt is held (hc-tui still switches spaces) |
+| `hop release` | Alt was released: hide the list |
+| `hop pick` | Alt+Space: show the list focused; a key or Enter jumps there |
+| `hop bar` | waybar module: one JSON line per change (optional) |
+| `hop start` / `hop stop` | start or stop the resident process |
+| `hop dump` | print the current list as JSON, for debugging |
+
+In the focused list, type a row's key to jump, `j`/`k` move, `l` or Enter go,
+`h` or Esc close, and `p` opens perchd. If a space has several tabs, a digit
+right after the jump picks a tab.
+
+In `~/.config/hypr/` (Lua):
+
+```lua
+local hop_bin = os.getenv("HOME") .. "/.local/bin/hop"
+hl.window_rule({ name = "hop", match = { class = "^hop$" }, float = true, center = true, size = "760 480",
+                 no_initial_focus = true, no_anim = true, no_dim = true })
+hl.on("hyprland.start", function () hl.exec_cmd(hop_bin .. " start") end)
+
+local hop_armed = false
+for _, key in ipairs({ "up", "down" }) do
+    hl.bind("ALT + " .. key, function ()
+        hop_armed = true
+        hl.exec_cmd(hop_bin .. " step")
+    end, { non_consuming = true })
+end
+hl.bind("ALT + SPACE", hl.dsp.exec_cmd(hop_bin .. " pick"))
+
+-- Alt release (left Alt 64, right Alt 108; state 0 = released)
+hl.on("input.keyboard.key", function (code, _, state)
+    if hop_armed and state == 0 and (code == 64 or code == 108) then
+        hop_armed = false
+        hl.exec_cmd(hop_bin .. " release")
+    end
+end)
+```
+
+Settings are in `~/.config/hop/config.toml`, read each time the list opens:
+
+```toml
+start = "previous"   # or "waiting": start on a space that needs you, else the current one
+```
+
+The log is `~/.local/state/hop/hop.log`. After an update, run `hop stop` and then
+`hop start`.
+
 ## Autorun and budgets
 
 Press `m` on a folder to mark it for autorun. A systemd user timer runs
