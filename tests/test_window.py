@@ -197,3 +197,65 @@ def test_cli_second_window_hub_and_stop_poke_the_running_one(run_dir, monkeypatc
     asyncio.run(go())
     assert got == ["show", "show", "stop"]
     assert "stopped the window hub" in capsys.readouterr().out
+
+
+def test_open_from_hop_does_what_enter_does_without_showing_the_window(home, run_dir, monkeypatch):
+    """`open HOST PATH` on perchd.sock: the project's live agent is focused through the backend, as Enter on
+    its row does, and the hub window stays parked. By name works too; an unknown project is an error."""
+    async def snapshot(self):
+        return {"doc": None, "apps": {}, "terminals": []}
+    monkeypatch.setattr(hc.HcBackend, "snapshot", snapshot)
+    monkeypatch.setattr(hc.HcBackend, "client", lambda self, popup=False: "hc-tui")
+    focused = []
+
+    async def focus(self, target):
+        focused.append(target)
+    monkeypatch.setattr(hc.HcBackend, "focus", focus)
+    (home.parent / "perchd/config/hosts.toml").write_text('hosts = ["local"]\n')
+    status = core.status("local")
+
+    async def call(self, host, *args, **kw):
+        if args[:1] == ("status",):
+            return True, json.dumps(status)
+        return False, "not faked"
+    monkeypatch.setattr(AutorunApp, "call", call)
+    monkeypatch.setattr(AutorunApp, "exit_now", lambda self: None)
+    live = {"local:/p/app": {"machine": None, "path": "/p/app", "spaces": {"s1": 1}, "shells": [],
+                             "agents": [{"state": "idle", "target": "t-idle"}, {"state": "waiting", "target": "t-wait"}]}}
+
+    async def go():
+        fake = await FakeHypr(hypr_path(run_dir), [own_client()]).start()
+        app = AutorunApp(window=True, park=True)
+        async with app.run_test(size=(160, 40)) as pilot:
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if app.hidden:
+                    break
+            app.entry(None, "/p/app")
+            app.live = live
+            before = len(fake.dispatches)
+            got = [await asyncio.to_thread(window.poke, "open local /p/app")]
+            await pilot.pause(0.2)
+            got.append(await asyncio.to_thread(window.poke, "open local app"))
+            await pilot.pause(0.2)
+            got.append(await asyncio.to_thread(window.poke, "open local nothing"))
+            after = fake.dispatches[before:]
+            app.win_server.close()
+        fake.server.close()
+        await fake.server.wait_closed()
+        return got, after, app.hidden
+    got, after, hidden = asyncio.run(go())
+    assert got[:2] == ["ok", "ok"] and got[2].startswith("error no project nothing")
+    assert focused == ["t-wait", "t-wait"]
+    assert hidden and not any("focus" in d for d in after)  # only re-parked, never shown
+
+
+def test_open_from_hop_and_enter_use_the_same_open_path(home, monkeypatch):
+    opened = []
+    monkeypatch.setattr(AutorunApp, "open_latest", lambda self, key: opened.append(key))
+    (home.parent / "perchd/config/hosts.toml").write_text('hosts = ["local"]\n')
+    app = AutorunApp()
+    app.entry(None, "/p/app")["last_activity"] = "2026-12-22T10:00:00+00:00"
+    assert asyncio.run(app.window_cmd("open local app")) == "ok"
+    assert asyncio.run(app.window_cmd("open")).startswith("error usage")
+    assert opened == ["local:/p/app"]

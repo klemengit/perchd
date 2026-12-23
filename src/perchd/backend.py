@@ -27,6 +27,7 @@ from collections import Counter
 from datetime import datetime
 
 from perchd import harness, hcdoc
+from perchd.folders import folder_key, is_home  # noqa: F401  (hc.folder_key, hc.is_home)
 
 # hc status words (hc-tui crates/hc-tui/src/chrome/status.rs) -> hub states.
 # done/ready/finished = the agent finished its turn and sits at its prompt.
@@ -202,17 +203,6 @@ def agent_of(t, ids=None):
             "state": state, "session_id": session_of(t, name, ids),
             "title": t.get("title") or labels.get("where") or "", "msg": st.get("msg") or "",
             "turn": t.get("turn"), "space": labels.get("herdr.space")}
-
-
-def is_home(path):
-    """True for a home directory: this user's, or /home/NAME or /root on another machine."""
-    import os
-    return path == os.path.expanduser("~") or bool(re.fullmatch(r"/home/[^/]+|/root", path.rstrip("/")))
-
-
-def folder_key(machine, path):
-    """Hub key of a project folder: 'local:/path' or 'server1:/path'."""
-    return f"{machine or 'local'}:{path}"
 
 
 # Terminals that only host a client UI (an hc-tui popup, the resident perchd hub): not part of any project.

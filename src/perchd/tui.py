@@ -47,6 +47,8 @@ from textual.widgets import DataTable, Input, Static
 
 from perchd import backend as hc
 from perchd import core, harness, sessions, window
+from perchd import folders as hubfolders
+from perchd.folders import folder_name, host_of, ts as _ts
 from perchd.theme import THEME
 from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
                         HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
@@ -90,21 +92,6 @@ def short_path(path, width):
     if path == home or path.startswith(home + "/"):
         path = "~" + path[len(home):]
     return path if len(path) <= width else "…" + path[-(width - 1):]
-
-
-def _ts(iso):
-    """Epoch seconds of an ISO time (0 for None)."""
-    return datetime.fromisoformat(iso).timestamp() if iso else 0.0
-
-
-def folder_name(path):
-    """Shown name of a project folder: its basename, or `~ (home)` for a home directory."""
-    return "~ (home)" if hc.is_home(path) else path.rstrip("/").rsplit("/", 1)[-1] or path
-
-
-def host_of(machine):
-    """hosts.toml name of an hc machine: 'local' for this computer, else the machine name."""
-    return machine or "local"
 
 
 # ---------------------------------------------------------------- home
@@ -1620,10 +1607,7 @@ class AutorunApp(App):
         return {a["session_id"]: a for lf in self.live.values() for a in lf.get("agents") or [] if a.get("session_id")}
 
     def entry(self, machine, path):
-        key = hc.folder_key(machine, path)
-        f = self.mem["folders"].setdefault(key, {"key": key, "machine": machine, "path": path})
-        f["name"] = folder_name(path)
-        return f
+        return hubfolders.entry(self.mem["folders"], machine, path)
 
     def remember(self, folders):
         """Record every live folder (last seen now, the space most of its terminals are in)."""
@@ -1718,57 +1702,19 @@ class AutorunApp(App):
             pass
 
     def folder_rows(self):
-        """Remembered folders with live state and `visible`; live waiting first, then working, idle, closed; newest session first in each.
+        """Remembered folders with live state and `visible`, in the order of the projects screen (hubfolders.folder_rows)."""
+        return hubfolders.folder_rows(self.mem["folders"], self.live, self.statuses(), self.online(), self.RECENT_DAYS)
 
-        Visible: live, or active in the last RECENT_DAYS days and not
-        forgotten since. A home folder only with a Claude session there (live,
-        or a recent transcript), since shells start in ~. A folder marked for
-        autorun is always visible, also when only unattended runs worked there.
-        """
-        out = []
-        for h, d in self.data.items():
-            for p in (d.get("status") or {}).get("projects", []):
-                if p.get("marked", True) and not p.get("archived"):
-                    self.entry(None if h == "local" else h, p["path"])
-        cutoff = datetime.now(timezone.utc).timestamp() - self.RECENT_DAYS * 86400
-        for key, f in self.mem["folders"].items():
-            live = self.live.get(key)
-            seen = max(filter(None, (f.get("last_seen"), f.get("last_activity"))), default=None, key=_ts)
-            if live:
-                vis = bool(live["agents"]) or not hc.is_home(f["path"]) or bool(f.get("last_activity"))
-            else:
-                vis = (_ts(seen) >= cutoff and not (f.get("forgotten") and _ts(f["forgotten"]) >= _ts(seen))
-                       and (bool(f.get("last_activity")) or not hc.is_home(f["path"])))
-            run = self.autorun_of(f)
-            vis = vis or self.marked(f)[1] is not None
-            out.append({**f, "seen": seen, "visible": vis or bool(run), "agents": live["agents"] if live else None,
-                        "autorun": run, "forgotten": None if live or vis or run else f.get("forgotten")})
-
-        def rank(s):
-            # inside each group: the newest session activity first, folders without a session last
-            ag, act = s["agents"], -_ts(s.get("last_activity"))
-            if ag is None and not s["autorun"]:
-                return (4, act, -_ts(s["seen"]), s["name"].lower())
-            st = {a["state"] for a in ag or []}  # a running autorun counts as working
-            return (0 if "waiting" in st else 1 if "working" in st or s["autorun"] else 2 if ag else 3,
-                    act, 0, s["name"].lower())
-        return sorted(out, key=rank)
+    def statuses(self):
+        return {h: d.get("status") for h, d in self.data.items()}
 
     def autorun_of(self, sp):
         """The running autorun record (running.json) when it works on this folder's project, else None."""
-        h, p = self.marked(sp)
-        r = (self.data[h]["status"] or {}).get("running") if p and h in self.online() else None
-        return r if r and r.get("project") == p["name"] else None  # status is per host, so the host matches
+        return hubfolders.autorun_of(sp, self.statuses(), self.online())
 
     def marked(self, sp):
         """(host, autorun project) registered for this space's path on its machine, or (None, None)."""
-        if not sp:
-            return None, None
-        h = host_of(sp["machine"])
-        st = self.data.get(h, {}).get("status")
-        p = next((x for x in (st or {}).get("projects", []) if x["path"] == sp["path"]
-                  and x.get("marked", True)), None)
-        return (h, p) if p else (None, None)
+        return hubfolders.marked(sp, self.statuses())
 
     def on_mount(self):
         if self.mem.pop("migrated", False):
@@ -1792,7 +1738,7 @@ class AutorunApp(App):
             self.win_task = asyncio.create_task(self.window_main())
 
     async def window_main(self):
-        """--window: serve perchd.sock (show, stop), find the own foot window, park it with --park."""
+        """--window: serve perchd.sock (show, stop, open), find the own foot window, park it with --park."""
         if await asyncio.to_thread(window.running):  # another window hub won the race: show that one
             await asyncio.to_thread(window.poke, "show")
             return self.exit_now()
@@ -1817,7 +1763,22 @@ class AutorunApp(App):
         if cmd == "stop":
             self.call_later(self.exit_now)
             return "ok"
+        if cmd.split(" ", 1)[0] == "open":
+            return self.open_from(cmd)
         return f"error unknown command {cmd!r}"
+
+    def open_from(self, cmd):
+        """`open HOST NAME-OR-PATH` (hop's closed projects): what Enter on that projects row does, window left hidden."""
+        parts = cmd.split(" ", 2)
+        if len(parts) < 3 or not parts[2]:
+            return "error usage: open HOST NAME-OR-PATH"
+        host, what = parts[1], parts[2]
+        rows = [sp for sp in self.folder_rows() if host_of(sp["machine"]) == host]
+        sp = next((s for s in rows if s["path"] == what), None) or next((s for s in rows if s["name"] == what), None)
+        if not sp:
+            return f"error no project {what} on {host}"
+        self.open_latest(sp["key"])
+        return "ok"
 
     def _tick(self):
         """The 20 s refresh; every HIDDEN_REFRESH s while the resident hub is hidden."""
@@ -2262,14 +2223,29 @@ class AutorunApp(App):
             if key in self.past:
                 self.resume_newest(key)
             elif why:
+                self.reveal()
                 self.notify(f"no past sessions: {why}", severity="error")
         self.run_worker(go(), group="latest", exclusive=True)
+
+    def reveal(self):
+        """A parked window hub that must show something (hop opened a project with no session): bring it up."""
+        if not (self.window and self.hidden and self.win and self.win.addr):
+            return
+
+        async def go():
+            try:
+                await self.win.show()
+                self.shown()
+            except window.WindowError:
+                pass
+        self.run_worker(go(), group="reveal", exclusive=True)
 
     def resume_newest(self, key):
         """Resume the folder's newest past session, of whichever agent, with that agent (claude or agy)."""
         past = self.past.get(key) or []
         if past:
             return self.resume(key, max(past, key=lambda s: _ts(s["last_activity"])))
+        self.reveal()
         self.push_screen(ProjectScreen(key))
 
     def resume(self, key, s):

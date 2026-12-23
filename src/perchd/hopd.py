@@ -16,7 +16,8 @@ import termios
 import time
 import tty
 
-from perchd import hcdoc  # the hc-tui layout document, as perchd writes it
+from perchd import folders, hcdoc  # hcdoc: the hc-tui layout document, as perchd writes it
+from perchd import window as hub  # perchd's window hub socket (stdlib only)
 from perchd.hop import PAD, RUN, SOCK, STATE, running
 
 HOST = socket.gethostname()
@@ -27,10 +28,10 @@ HOLD_WATCHDOG = 3.0    # hide anyway this long after the last step (if no releas
 os.makedirs(STATE, exist_ok=True)
 LOG = os.path.join(STATE, "hop.log")
 TABWAIT = 0.6          # after jumping to a space with tabs: the list stays this long for a tab number
-POOL = "asdfgwertyuiozxcvbnm"  # no h j k l q p: those move, open, close and open perchd
+POOL = "asdfgwertyuiozxvbnm"  # no h j k l q p c: those move, open, close, open perchd and show closed projects
 MAXW, MAXNAME = 60, 24  # widest list and longest name, in columns
 # key help, drawn like the just-os popups (style.Help): key in plain text, what it does dimmed
-FOOT = {"pick": [("key", "jump"), ("j/k", "move"), ("l", "open"), ("h", "close"), ("p", "perchd")],
+FOOT = {"pick": [("key", "jump"), ("j/k", "move"), ("l", "open"), ("h", "close"), ("c", "closed"), ("p", "perchd")],
         "hold": [("release alt", "stay here")]}
 
 
@@ -327,13 +328,14 @@ def words_of(name):
     return [w for w in re.split(r"[-_ .]+", name.lower()) if w]
 
 
-def assign_keys(items):
+def assign_keys(items, reserved=()):
     """Give every item a `jump` (the key to type; `key` is the layout key), derived only from the names in the list.
 
     An item's code is its name read from the word that tells it apart: leading words
     shared with a neighbour on the same machine are left out, and so are words that
     start with a reserved key (h j k l q p). The key is the shortest start of the code that no other code starts with.
-    Items on other machines use capitals.
+    Items on other machines use capitals. `reserved`: keys already given to other rows (the live list,
+    for the closed section); no new key starts one of them or is the start of one.
     """
     words = [words_of(it["label"]) for it in items]
     codes, nameless = [], 0
@@ -349,14 +351,54 @@ def assign_keys(items):
         if not code:  # "~", "123": take the letters in POOL order, each such name starting one later
             code = POOL[nameless % len(POOL):] + POOL[:nameless % len(POOL)]
             nameless += 1
-        codes.append(code.upper() if it["machine"] else code)
-    taken = lambda start, i: any(c.startswith(start) for j, c in enumerate(codes) if j != i)
+        code = code.upper() if it["machine"] else code
+        while code and any(code.startswith(r) for r in reserved):
+            code = code[1:]
+        if not code:
+            pool = POOL.upper() if it["machine"] else POOL
+            code = "".join(c for c in pool if c not in reserved)
+        codes.append(code)
+    taken = lambda start, i: (any(c.startswith(start) for j, c in enumerate(codes) if j != i)
+                              or any(r.startswith(start) or start.startswith(r) for r in reserved))
     for i, code in enumerate(codes):  # a code that another one starts with gets one more letter
         if taken(code, i):
             pool = POOL.upper() if items[i]["machine"] else POOL
             codes[i] = next((code + c for c in pool if not taken(code + c, i)), code)
     for i, (it, code) in enumerate(zip(items, codes)):
         it["jump"] = next((code[:n] for n in range(1, len(code) + 1) if not taken(code[:n], i)), code)
+
+
+def live_cwds(terms):
+    """(machine, cwd) of every terminal in the list: what makes a project folder live."""
+    return [(machine_of(t["address"]), term_cwd(t)) for t in terms
+            if t.get("state") != "finished" and "herdr.space" in (t.get("labels") or {})]
+
+
+def closed_items(cache, mem, terms, live_items):
+    """hop's closed section: the hub's project folders without a live terminal, each with a `jump`
+    that does not clash with the live rows' keys. None when perchd wrote no data yet."""
+    if cache is None:
+        return None
+    rows = folders.closed_rows(cache, mem, live_cwds(terms))
+    for r in rows:
+        r["since"] = folders.ts(r["seen"]) * 1000
+    reserved = [it["jump"] for it in live_items]
+    assign_keys(rows, reserved=reserved)
+    short_keys(rows, reserved)
+    return rows
+
+
+def short_keys(rows, reserved):
+    """Keys longer than two letters (many rows, twin names) become the next free two-letter pair."""
+    keep = [r["jump"] for r in rows if len(r["jump"]) <= 2]
+    clash = lambda k, ks: any(o.startswith(k) or k.startswith(o) for o in ks)
+    for r in rows:
+        if len(r["jump"]) <= 2:
+            continue
+        pool = POOL.upper() if r["machine"] else POOL
+        others = reserved + keep
+        r["jump"] = next((a + b for a in pool for b in pool if not clash(a + b, others)), r["jump"])
+        keep.append(r["jump"])
 
 
 # ---------------------------------------------------------------- the resident process
@@ -388,6 +430,9 @@ class Hop:
         self.fitted = None        # window size last asked of Hyprland
         self.tty = sys.stdout.isatty()
         self.had_focus = False
+        self.show_closed = False  # c: the closed projects section is shown
+        self.perchd = None        # (tui_cache.json, hub.json) read when c was pressed
+        self.closed = []          # rows of the closed section; None: no perchd data yet
 
     # ---------- hc
     def on_hc_event(self, d):
@@ -429,13 +474,56 @@ class Hop:
             return
         self.spaces, self.items = build(self.terms, self.doc)
         assign_keys(self.items)
-        if not any(it["jump"].startswith(self.typed) for it in self.items):
+        if self.show_closed:
+            self.derive_closed()
+        rows = self.listed()
+        if not any(it["jump"].startswith(self.typed) for it in rows):
             self.typed = ""
-        self.cursor = min(self.cursor, max(len(self.items) - 1, 0))
+        self.cursor = min(self.cursor, max(len(rows) - 1, 0))
         self.draw()
         self.push_bar()
         if self.dirty:  # something changed while we were reading
             self.refresh_task = asyncio.create_task(self.refresh(delay=0.04))
+
+    # ---------- closed projects (c)
+    def listed(self):
+        """The rows that keys and the cursor move over: the live ones, then the closed section when shown."""
+        return self.items + (self.closed or []) if self.show_closed else self.items
+
+    def derive_closed(self):
+        cache, mem = self.perchd or (None, {})
+        self.closed = closed_items(cache, mem, self.terms, self.items)
+
+    def toggle_closed(self):
+        self.show_closed = not self.show_closed
+        self.typed = ""
+        if self.show_closed:
+            self.perchd = folders.read_state()
+            self.derive_closed()
+        else:
+            self.closed = []
+            self.cursor = min(self.cursor, max(len(self.items) - 1, 0))
+        self.draw()
+
+    async def open_closed(self, row):
+        """Hide the list and ask the perchd window hub to open the project, as Enter on its row there would.
+        Without a running hub, start one (parked) and retry for about 3 s."""
+        await self.hide()
+        cmd = f"open {row['host']} {row['path']}"
+
+        def go():
+            out = hub.poke(cmd)
+            if out is None:
+                hub.client("start")
+                end = time.monotonic() + 3
+                while out is None and time.monotonic() < end:
+                    time.sleep(0.2)
+                    out = hub.poke(cmd)
+            return out
+        out = await asyncio.to_thread(go)
+        if out != "ok":
+            log("open", cmd, "->", out or "no perchd window hub")
+            notify(f"hop: could not open {row['name']}: {out or 'perchd did not start'}")
 
     # ---------- where you are
     def current_index(self):
@@ -453,8 +541,9 @@ class Hop:
             return
         cur = self.current_index()
         sel = self.cursor if self.mode == "pick" else cur
-        namew = min(MAXNAME, max([len(it["label"]) for it in self.items] + [8]))
-        keyw = max([len(it["jump"]) for it in self.items] + [1])
+        shown = self.listed()
+        namew = min(MAXNAME, max([len(it["label"]) for it in shown] + [8]))
+        keyw = max([len(it["jump"]) for it in shown] + [1])
         # a row is: mark, space, key, space, glyph, space, name, [2 spaces, tabs], [2 spaces, description], margin
         try:
             maxw = os.get_terminal_size().columns - 4  # fixed popup: 2 columns margin each side, like style.Box
@@ -469,6 +558,7 @@ class Hop:
         width = max(namew + keyw + 6 + tabcol + (descw + 2 if descw else 0), maxw)
         descw = max(width - namew - keyw - 8 - tabcol - AGEW, 0)
         lines = []
+        sel_line = 0
         last_machine = None
         for i, it in enumerate(self.items):
             if it["machine"] != last_machine:
@@ -497,8 +587,35 @@ class Hop:
                 tabs = f"  {plain}{fill}" if tabw else ""
                 body = f"{bg}\x1b[2;90m {jump}{pad} {GLYPH[it['state']]} {name}{tabs}  {desc}"
             lines.append(f"{mark}{body}\x1b[0m{when}")
+            if i == sel:
+                sel_line = len(lines) - 1
         if not self.items:
             lines.append("\x1b[90m   no hc-tui sessions\x1b[0m")
+        if self.show_closed:
+            last_machine = False
+            for i, it in enumerate(self.closed or [], len(self.items)):
+                if it["machine"] != last_machine:
+                    head = "   closed " + (f"@{it['machine']} " if it["machine"] else "")
+                    lines.append(f"\x1b[90m{head}{'─' * (width - len(head) - 1)}\x1b[0m")
+                last_machine = it["machine"]
+                name = clip(it["label"], namew).ljust(namew)
+                jump, pad = it["jump"], " " * (keyw - len(jump))
+                when = f"\x1b[90m{age(it['since']):>{AGEW}}\x1b[0m"
+                gap = " " * (width - namew - keyw - 6 - AGEW)  # the tabs and description columns, empty
+                if not jump.startswith(self.typed):
+                    body = f"\x1b[2;90m {jump}{pad}   {name}{gap}"
+                elif self.typed:
+                    body = f" \x1b[2;33m{self.typed}\x1b[22;1m{jump[len(self.typed):]}\x1b[0m{pad}   \x1b[90m{name}{gap}"
+                else:
+                    body = f" \x1b[1;33m{jump}\x1b[0m{pad}   \x1b[90m{name}{gap}"
+                if i == sel:
+                    body = "\x1b[48;5;237m" + body.replace("\x1b[0m", "\x1b[0;48;5;237m").replace("\x1b[90m", "\x1b[37m")
+                    sel_line = len(lines)
+                lines.append(f" {body}\x1b[0m{when}")
+            if self.closed is None:
+                lines.append("\x1b[90m   no perchd data yet\x1b[0m")
+            elif not self.closed:
+                lines.append("\x1b[90m   no closed projects\x1b[0m")
         foot = FOOT["pick" if self.mode == "pick" else "hold"]
         waiting = next((it for it in self.items if it["key"] == self.waiting_tab), None)
         if waiting:
@@ -509,6 +626,10 @@ class Hop:
             rows = os.get_terminal_size().lines
         except OSError:
             rows = len(lines) + 3
+        room = max(rows - 3, 1)  # a blank line on top, one above the key help, the key help
+        if len(lines) > room:  # the fixed-size popup shows the part around the selected row
+            top = min(max(sel_line - room // 2, 0), len(lines) - room)
+            lines = lines[top:top + room]
         # like the just-os popups: one blank line on top, 2 columns in, key help on the last line but one
         body = [""] + [" " + l for l in lines]
         body += [""] * max(rows - 2 - len(body), 1) + ["  " + foot]
@@ -606,6 +727,7 @@ class Hop:
     async def hide(self):
         self.mode = None
         self.typed = ""
+        self.show_closed, self.closed = False, []
         self.stop_waiting()
         self.draw()
         if self.me:
@@ -715,6 +837,11 @@ class Hop:
     async def choose(self, i, tab=None, stay=False):
         """Go to space `i`: onto tab `tab` (0-based), else the one it had active.
         With `stay` the list stays up and focused, for a tab number; leave() ends that."""
+        if i >= len(self.items):  # a closed project
+            rows = self.listed()
+            if i < len(rows):
+                await self.open_closed(rows[i])
+            return
         if not (0 <= i < len(self.items)):
             return
         it = self.items[i]
@@ -790,7 +917,7 @@ class Hop:
     # ---------- keys while picking
     def jump(self, i):
         """A space's key was typed: go at once. With tabs, keep the list a moment for a tab number."""
-        stay = len(self.items[i]["tabs"]) > 1
+        stay = i < len(self.items) and len(self.items[i]["tabs"]) > 1
         if stay:
             self.cursor, self.waiting_tab = i, self.items[i]["key"]
             self.tab_timer = asyncio.get_running_loop().call_later(TABWAIT, lambda: self.spawn(self.leave()))
@@ -818,7 +945,7 @@ class Hop:
             return
         if self.mode != "pick":
             return
-        n = len(self.items)
+        n = len(self.listed())
         chars = data[1:] if data.startswith("\x1b") and len(data) == 2 and data[1].isalnum() else data
         if self.waiting_tab is not None:
             self.tab_key(chars)
@@ -840,6 +967,8 @@ class Hop:
             self.spawn(self.pick())  # toggles closed, focus goes back
         elif data == "p":
             self.spawn(self.open_perchd())
+        elif data == "c":
+            self.toggle_closed()
         elif chars.isalnum() and chars[0].isalpha():  # fast typing can deliver "o2" in one read
             for ch in chars:
                 if self.waiting_tab is not None:
@@ -851,8 +980,9 @@ class Hop:
     def type_letter(self, ch):
         """Add a letter to the typed key; True when it names one space and we go there."""
         typed = self.typed + ch
-        match = [i for i, it in enumerate(self.items) if it["jump"].startswith(typed)]
-        hit = next((i for i in match if self.items[i]["jump"] == typed), None)
+        rows = self.listed()
+        match = [i for i, it in enumerate(rows) if it["jump"].startswith(typed)]
+        hit = next((i for i in match if rows[i]["jump"] == typed), None)
         if hit is not None:
             self.typed = ""
             self.jump(hit)

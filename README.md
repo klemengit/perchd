@@ -178,6 +178,8 @@ hl.bind("SUPER + P", hl.dsp.exec_cmd(perchd_bin .. " show"))
 `SUPER + P` is a placeholder: pick a free key. If no hub runs, `perchd show`
 opens one. After an update of perchd, q ends the old hub and the next
 `perchd show` starts the new one.
+The hub also answers `open HOST PATH` on its socket (hop's closed projects, see below): it
+opens that project as Enter on its row does, and its window stays hidden.
 
 ## hop
 
@@ -197,8 +199,10 @@ so the list shows at once. It needs foot, Hyprland (Lua config) and herdr-core
 | `hop dump` | print the current list as JSON, for debugging |
 
 In the focused list, type a row's key to jump, `j`/`k` move, `l` or Enter go,
-`h` or Esc close, and `p` opens perchd. If a space has several tabs, a digit
-right after the jump picks a tab.
+`h` or Esc close, `p` opens perchd, and `c` shows the closed projects that perchd lists
+(from its cache); their key or Enter opens one through the perchd window hub, which
+starts parked if needed. If a space has several tabs, a digit right after the jump
+picks a tab.
 
 In `~/.config/hypr/` (Lua):
 
