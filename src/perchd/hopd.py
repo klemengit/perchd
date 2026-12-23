@@ -749,8 +749,15 @@ class Hop:
         listener can be garbage-collected mid-wait and silently stop (no events, no log)."""
         t = asyncio.create_task(coro)
         self.tasks.add(t)
-        t.add_done_callback(self.tasks.discard)
+        t.add_done_callback(self.task_done)
         return t
+
+    def task_done(self, t):
+        """Drop a finished task; log its error, which asyncio would otherwise drop without a word."""
+        self.tasks.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            e = t.exception()
+            log("task", t.get_coro().__name__, type(e).__name__, e)
 
     def on_hypr_event(self, name, data):
         if name == "windowtitlev2":

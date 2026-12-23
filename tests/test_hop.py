@@ -172,3 +172,12 @@ def test_current_space_tells_twins_apart_by_machine():
     assert at(": server", "x1/t3") == 4             # the title wins over a lagging focus
     assert at(": just-mail", "t1") == 0
     assert at(": perchd", "t1") == 2
+
+
+def test_gone_local_folder_is_not_listed(monkeypatch):
+    from perchd import folders
+    monkeypatch.setattr(folders, "exists", lambda path: path != "/gone/x")
+    mem = {"local:/gone/x": {"name": "x", "path": "/gone/x", "machine": None, "last_activity": "2099-01-01T00:00:00+00:00"},
+           "local:/here/y": {"name": "y", "path": "/here/y", "machine": None, "last_activity": "2099-01-01T00:00:00+00:00"}}
+    rows = folders.folder_rows(mem, {}, {}, set())
+    assert [r["path"] for r in rows] == ["/here/y"]

@@ -77,6 +77,11 @@ def in_inbox(f, inbox_dirs):
     return any(p == i or p.startswith(i.rstrip("/") + "/") for i in inbox_dirs)
 
 
+def exists(path):
+    """A folder on this machine is still there (tests replace this: their folders are made up)."""
+    return os.path.isdir(path)
+
+
 def folder_rows(folders, live, status, online, recent_days=RECENT_DAYS):
     """Remembered folders with live state and `visible`; live waiting first, then working, idle, closed;
     newest session first in each.
@@ -96,6 +101,8 @@ def folder_rows(folders, live, status, online, recent_days=RECENT_DAYS):
     cutoff = datetime.now(timezone.utc).timestamp() - recent_days * 86400
     for key, f in folders.items():
         lf = live.get(key)
+        if not lf and not f.get("machine") and not exists(f["path"]):
+            continue  # a folder on this machine that is gone (moved or deleted): nothing to open there
         seen = max(filter(None, (f.get("last_seen"), f.get("last_activity"))), default=None, key=ts)
         if lf:
             vis = bool(lf["agents"]) or not is_home(f["path"]) or bool(f.get("last_activity"))

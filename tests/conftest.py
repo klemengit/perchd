@@ -68,3 +68,10 @@ def claude_transcript(home, cwd, sid, ts="2026-12-14T10:00:00Z", prompt="hello c
 
 def uri(path):
     return "file://" + Path(path).as_posix().replace(" ", "%20")
+
+
+@pytest.fixture(autouse=True)
+def made_up_folders_exist(monkeypatch):
+    """Test folders are made-up paths; folder_rows drops local folders that are gone."""
+    from perchd import folders
+    monkeypatch.setattr(folders, "exists", lambda path: True)
