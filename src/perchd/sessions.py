@@ -569,6 +569,8 @@ def inbox(dirs, limit=300):
     """Sessions of the inbox folders (and folders below them): one entry per session, newest first."""
     accs, out = account_map(), []
     dirs = [str(Path(d).expanduser()) for d in dirs]
+    # ~/assistant -> /data/assistant: sessions started in either path count
+    dirs = list(dict.fromkeys(dirs + [str(Path(d).resolve()) for d in dirs if Path(d).exists()]))
     for base, loc_acc in projects_dirs():
         ins = lambda d: any(d.name == encode(i) or d.name.startswith(encode(i) + "-") for i in dirs)
         # Sessions resumed inside a project: Claude Code writes a copy under the project
