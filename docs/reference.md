@@ -15,6 +15,7 @@ sessions, autorun and its caps, and every setting.
 - [Moving sessions](#moving-sessions)
 - [Other coding agents](#other-coding-agents)
 - [As an hc-tui popup](#as-an-hc-tui-popup)
+- [Hyprland window](#hyprland-window)
 - [Autorun](#autorun)
 - [Caps](#caps)
 - [Accounts](#accounts)
@@ -420,6 +421,38 @@ the hub as with `--popup`. hc-tui has no resident variant: its persistent floats
 (`persistent = true`) belong to one tab each (one hub per tab), cannot be hidden
 by the program inside, and come back when you return to a tab you left by a
 jump. Keep the one-shot popup above for hc-tui.
+
+## Hyprland window
+
+`perchd --window` (also `perchd tui --window`) is a resident hub in its own
+foot window on Hyprland. Enter acts on the client from hosts.toml as usual
+(`auto`: hc-tui).
+
+| Command | Does |
+|---|---|
+| `perchd show` | the window hub runs: move its window to the active workspace and focus it; none runs: open one, visible (`foot --app-id=perchd --title=perchd -e perchd --window`) |
+| `perchd start` | open the window hub unless it runs; it hides itself once it finds its window (for `hl.on("hyprland.start", ...)`) |
+| `perchd stop` | end the window hub and the herdr app resident hubs |
+| `perchd --window` | the hub itself; a second one only shows the running one and exits |
+
+- The hub finds its window in Hyprland's `j/clients`: class `perchd` whose pid
+  is an ancestor of the hub process (foot runs the hub). It tries for about 3 s
+  after start.
+- q and a successful Enter hide the window: it moves to `special:perchd`
+  (`hl.dsp.window.move`, `follow = false`) and the hub goes back to a clean
+  projects screen. `show` moves it to the active workspace and focuses it
+  (`hl.dsp.focus`), and refreshes if the last refresh is more than 2 s old.
+- Without Hyprland (`HYPRLAND_INSTANCE_SIGNATURE` unset), or when a Hyprland
+  call fails, q ends the hub. If perchd's source files changed since start, q
+  and Enter end the hub, so the next `perchd show` starts the new code.
+- Hidden, the hub refreshes every 2 minutes, as the herdr app resident hub.
+- Socket: `$XDG_RUNTIME_DIR/perchd.sock` (else `/run/user/UID/perchd.sock`),
+  mode 0600. One line per connection, `show` or `stop`; the answer is `ok` or
+  `error ...`. `perchd show` and `perchd start` poke it before any heavy
+  import (the hub code and Textual are not loaded).
+
+Hyprland config (Lua): see [Hyprland window](../README.md#hyprland-window) in
+the README.
 
 ## Autorun
 

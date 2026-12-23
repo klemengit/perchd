@@ -17,7 +17,9 @@ folder's live terminals, else of the space it last opened in, else of a new
 space named after the folder. Without either, the hub attaches in place. `--popup` is for an hc-tui popup key: a successful
 Enter closes the hub. q closes it from any screen (except while typing in a text field), Esc only cancels,
 and h / ← / Backspace go back. `--resident` (herdr app): q and a successful Enter hide the hub instead (they close the
-app's peek) and reset it to the projects screen; it keeps its data and refreshes on the next key or focus-in. When
+app's peek) and reset it to the projects screen; it keeps its data and refreshes on the next key or focus-in.
+`--window` is the same in its own foot window on Hyprland: hiding parks the window in special:perchd and
+`perchd show` brings it to the active workspace (window.py). When
 perchd's own source files changed since start, the hub exits instead of hiding, so the next start runs the new code.
 
 Data comes from `perchd status/sessions` on each host (ssh or local) and from
@@ -44,7 +46,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Input, Static
 
 from perchd import backend as hc
-from perchd import core, harness, sessions
+from perchd import core, harness, sessions, window
 from perchd.theme import THEME
 from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, state_text,
                         HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
@@ -1491,20 +1493,23 @@ class AutorunApp(App):
 
     HIDDEN_REFRESH = 120  # s between background refreshes while the resident hub is hidden
 
-    def __init__(self, popup=False, client=None, resident=False):
+    def __init__(self, popup=False, client=None, resident=False, window=False, park=False):
         super().__init__()
         self.register_theme(THEME)
         self.theme = THEME.name
-        self.resident = resident
-        self.popup = popup or resident
-        self.hidden = False   # resident hub: its peek is closed
+        self.window = window  # --window: resident in its own foot window, hidden in Hyprland's special:perchd
+        self.park = park      # --window --park: hide the window as soon as it is found (perchd start)
+        self.win = None       # window.Window once the server runs
+        self.resident = resident or window
+        self.popup = popup or self.resident
+        self.hidden = False   # resident hub: its peek is closed / its window is parked
         self.last_refresh = 0.0
         self.src_stamp = source_stamp()
         cfg = load_hosts()
         self.hosts, self.remote_cmd = cfg["hosts"], cfg["remote_cmd"]
         self.client_override = client  # --client: beats hosts.toml `client`
         self.backend = hc.HcBackend(cfg["hc_cmd"], cfg["herdr_app_cmd"], client or cfg["client"])
-        self.backend.defer_focus = popup and not resident
+        self.backend.defer_focus = popup and not self.resident  # a separate window needs no deferral
         self.view_settings(cfg)
         self.data = {h: {"status": None, "ok": None, "error": None} for h in self.hosts}
         self.summ: dict = {}      # host -> {project: {tokens_today, last_activity, sessions}}
@@ -1783,6 +1788,36 @@ class AutorunApp(App):
         self.push_screen(HomeScreen())
         self.set_interval(20, self._tick)
         self.call_after_refresh(self.action_refresh)
+        if self.window:
+            self.win_task = asyncio.create_task(self.window_main())
+
+    async def window_main(self):
+        """--window: serve perchd.sock (show, stop), find the own foot window, park it with --park."""
+        if await asyncio.to_thread(window.running):  # another window hub won the race: show that one
+            await asyncio.to_thread(window.poke, "show")
+            return self.exit_now()
+        self.win_server = await window.serve(self.window_cmd)
+        self.win = window.Window()
+        if await self.win.find() and self.park:
+            try:
+                await self.win.park()
+                self.hidden = True
+            except window.WindowError:
+                pass
+
+    async def window_cmd(self, cmd):
+        """One command from perchd.sock."""
+        if cmd == "show":
+            try:
+                await self.win.show()
+            except window.WindowError as e:
+                return f"error {e}"
+            self.shown()
+            return "ok"
+        if cmd == "stop":
+            self.call_later(self.exit_now)
+            return "ok"
+        return f"error unknown command {cmd!r}"
 
     def _tick(self):
         """The 20 s refresh; every HIDDEN_REFRESH s while the resident hub is hidden."""
@@ -1814,14 +1849,25 @@ class AutorunApp(App):
         self.exit_now()
 
     def hide(self):
-        """Resident hub: close the herdr app peek showing it and reset to the projects screen.
+        """Resident hub: close the herdr app peek showing it (or park its window in special:perchd) and
+        reset to the projects screen.
 
         Exits instead when perchd's source changed since start (the next start runs the new code), when the
-        client is not the herdr app (an hc-tui popup cannot be hidden from inside), or when the close fails.
+        client is not the herdr app (an hc-tui popup cannot be hidden from inside), when a window hub has no
+        Hyprland window, or when the close fails.
         """
         async def go():
             if source_stamp() != self.src_stamp:
                 return self.exit_now()
+            if self.window:
+                try:
+                    if not (self.win and self.win.addr):
+                        raise window.WindowError("no Hyprland window")
+                    await self.win.park()
+                except window.WindowError:
+                    return self.exit_now()
+                self.hidden = True
+                return await self.reset_view()
             if await asyncio.to_thread(self.backend.client, True) != "herdr-app":
                 return self.exit_now()
             try:
@@ -1851,11 +1897,15 @@ class AutorunApp(App):
     async def on_event(self, event):
         """Resident hub shown again (focus-in, a key, a click, a resize): refresh at once."""
         if self.hidden and isinstance(event, (events.AppFocus, events.Key, events.MouseDown, events.Resize)):
-            self.hidden = False
-            if time.time() - self.last_refresh > 2:
-                self.action_refresh()
-            self.changed()
+            self.shown()
         await super().on_event(event)
+
+    def shown(self):
+        """The hidden hub is visible again: refresh unless the last refresh is under 2 s old."""
+        self.hidden = False
+        if time.time() - self.last_refresh > 2:
+            self.action_refresh()
+        self.changed()
 
     def exit_now(self):
         """Quit at once: kill hc/ssh subprocesses, restore the terminal, exit without waiting for workers.
@@ -2692,12 +2742,14 @@ def source_stamp():
     return files
 
 
-def run(popup=False, client=None, resident=False):
+def run(popup=False, client=None, resident=False, window=False, park=False):
     """Start the hub; `popup` for a popup key (q closes, Enter closes after acting); `client` overrides hosts.toml.
 
-    `resident`: popup semantics, but q and Enter after acting hide the hub (herdr app peek) instead of exiting."""
+    `resident`: popup semantics, but q and Enter after acting hide the hub (herdr app peek) instead of exiting.
+    `window`: resident in its own foot window; hiding parks the window in Hyprland's special:perchd and
+    `perchd show` brings it back (see window.py). `park`: hide it as soon as its window is found."""
     import os
-    AutorunApp(popup, client, resident).run()
+    AutorunApp(popup, client, resident, window, park).run()
     hc.kill_all()
     sys.stdout.flush()
     os._exit(0)  # the terminal is restored; skip waiting for worker threads and interpreter teardown

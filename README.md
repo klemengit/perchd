@@ -34,7 +34,7 @@ perchd in the background on each machine. Say it as "perched".
 - **Autorun.** Marked projects run unattended at night, step after step of
   their plan, under a weekly allowance per account that grows each day. Several Claude accounts are
   handled through cswap.
-- **hc-tui popup or standalone**, Tokyo Night colours, vim keys.
+- **hc-tui popup, Hyprland window or standalone**, Tokyo Night colours, vim keys.
 - **Agent skill.** `perchd skill install` teaches Claude Code agents the CLI.
 
 ## Requirements
@@ -132,7 +132,7 @@ The key bar at the bottom shows only the actions of the selected row. Press `?` 
 | m | mark the folder for autorun (again: unmark, settings kept) |
 | - + / space / r | autorun priority / pause / run now |
 | b / c / s / S | budget / accounts / settings list (Enter edits a value, saved on all machines) / edit config files |
-| q | close the hub |
+| q | close the hub (popup, resident or window hub: hide it) |
 
 Every key, the inbox keys and the exact rules for where a session opens are in
 the [reference](docs/reference.md#hub-keys).
@@ -158,6 +158,26 @@ In the herdr app, the mod in `contrib/herdr-app-mod/` shows the hub on Alt+P
 `perchd --popup --resident --client herdr-app`: q and a successful Enter hide it
 instead of ending it, so the next Alt+P shows it at once. An idle hub uses
 about 50 MB. `perchd stop` ends it.
+
+### Hyprland window
+
+On Hyprland the hub can wait in its own foot window (app-id `perchd`) in the
+hidden workspace `special:perchd`. `perchd show` brings it to the current
+workspace and focuses it at once; q and a successful Enter hide it again.
+`perchd start` opens it hidden, `perchd stop` ends it. In `~/.config/hypr/` (Lua):
+
+```lua
+local perchd_bin = os.getenv("HOME") .. "/.local/bin/perchd"
+hl.window_rule({ name = "perchd", match = { class = "^perchd$" }, float = true, center = true,
+                 size = "1400 850", no_anim = true })
+hl.on("hyprland.start", function () hl.exec_cmd(perchd_bin .. " start") end)
+-- key: see below
+hl.bind("SUPER + P", hl.dsp.exec_cmd(perchd_bin .. " show"))
+```
+
+`SUPER + P` is a placeholder: pick a free key. If no hub runs, `perchd show`
+opens one. After an update of perchd, q ends the old hub and the next
+`perchd show` starts the new one.
 
 ## Autorun and budgets
 

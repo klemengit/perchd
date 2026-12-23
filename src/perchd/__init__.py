@@ -3,6 +3,12 @@
 
 def main():
     """Entry point for the `perchd` command."""
+    import sys
+
+    if sys.argv[1:] in (["show"], ["start"]):  # Hyprland keys: poke the window hub before any heavy import
+        from perchd import window
+
+        sys.exit(window.client(sys.argv[1]))
     from perchd.cli import main as _main
 
     _main()

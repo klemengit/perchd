@@ -273,13 +273,19 @@ def account_email(cfg, key):
 
 
 def cmd_stop():
-    """End every resident hub on this machine: the hc terminals labelled perchd.hub=1."""
-    r = subprocess.run(["hc", "ls", "--json", "--label", "perchd.hub=1"], capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(r.stderr.strip() or "hc ls failed")
-    hubs = [t["address"] for t in json.loads(r.stdout or "{}").get("terminals", [])]
-    for a in hubs:
-        subprocess.run(["hc", "kill", a], capture_output=True)
+    """End every resident hub on this machine: the window hub (perchd.sock) and the hc terminals labelled
+    perchd.hub=1."""
+    from perchd import window
+
+    hubs = ["the window hub"] if window.poke("stop") is not None else []
+    if shutil.which("hc"):
+        r = subprocess.run(["hc", "ls", "--json", "--label", "perchd.hub=1"], capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(r.stderr.strip() or "hc ls failed")
+        terms = [t["address"] for t in json.loads(r.stdout or "{}").get("terminals", [])]
+        for a in terms:
+            subprocess.run(["hc", "kill", a], capture_output=True)
+        hubs += terms
     print(f"stopped {', '.join(hubs)}" if hubs else "no resident hub running")
 
 
@@ -389,6 +395,9 @@ def main():
                     help="with no command: which client Enter acts on (overrides hosts.toml `client`)")
     ap.add_argument("--resident", action="store_true",
                     help="with no command: popup that hides instead of exiting (herdr app; see `perchd stop`)")
+    ap.add_argument("--window", action="store_true",
+                    help="with no command: resident hub in its own foot window on Hyprland (see `perchd show`)")
+    ap.add_argument("--park", action="store_true", help=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="cmd")
     t = sub.add_parser("tick")
     t.add_argument("--dry-run", action="store_true")
@@ -451,8 +460,10 @@ def main():
     rn = sub.add_parser("run-now", help="start one run of a project now, in the background")
     rn.add_argument("name")
     rn.add_argument("--note", help="a one-off instruction for this run only (put before the prompt)")
-    sw = sub.add_parser("show", help="the whole state of one project on this machine")
-    sw.add_argument("name")
+    sw = sub.add_parser("show", help="the whole state of one project on this machine; without NAME: "
+                        "show the window hub on the current workspace (start it if needed)")
+    sw.add_argument("name", nargs="?")
+    sub.add_parser("start", help="start the window hub hidden in special:perchd, unless it runs (Hyprland autostart)")
     sw.add_argument("--json", action="store_true")
     sub.add_parser("install-timer")
     sk = sub.add_parser("skill", help="install the perchd agent skill (SKILL.md) for Claude Code, or check it")
@@ -469,12 +480,24 @@ def main():
                      help="which client Enter acts on (overrides hosts.toml `client`; popup alone means hc-tui)")
     tui.add_argument("--resident", action="store_true",
                      help="popup that stays running: q and Enter after acting hide it (herdr app peek)")
+    tui.add_argument("--window", action="store_true",
+                     help="resident in its own foot window: q and Enter after acting park it in special:perchd")
+    tui.add_argument("--park", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("stop", help="end the resident hub (terminals labelled perchd.hub=1)")
     sr = sub.add_parser("stop-run", help="stop the running autorun run (its record says \"stopped by hand\")")
     sr.add_argument("name", nargs="?", help="only if this project is the one running")
     args = ap.parse_args()
     if args.cmd is None:
         args.cmd = "tui"
+    if args.cmd in ("start", "show") and not getattr(args, "name", None):
+        from perchd import window
+
+        sys.exit(window.client(args.cmd))
+    if args.cmd == "tui" and args.window:
+        from perchd import window
+
+        if window.poke("show") is not None:  # one window hub at a time: show the running one
+            return
     moved = core.migrate_home()
     for m in moved:  # stderr: stdout of --json commands stays clean
         print(f"perchd: moved {m}", file=sys.stderr)
@@ -597,7 +620,7 @@ def main():
     elif args.cmd == "tui":
         from perchd.tui import run
 
-        run(popup=args.popup, client=args.client, resident=args.resident)
+        run(popup=args.popup, client=args.client, resident=args.resident, window=args.window, park=args.park)
     elif args.cmd == "stop-run":
         print(core.stop_run(args.name))
     elif args.cmd == "stop":
