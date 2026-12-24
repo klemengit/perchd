@@ -2,12 +2,26 @@
 
 import json
 
+import pytest
+
 from perchd import hopd as hop
+
+
+@pytest.fixture(autouse=True)
+def keys_file(tmp_path, monkeypatch):
+    """Never the real ~/.local/state/hop."""
+    path = tmp_path / "keys.json"
+    monkeypatch.setattr(hop, "KEYS", str(path))
+    return path
+
+
+def row(path, machine=None):
+    return {"label": path.rsplit("/", 1)[-1], "machine": machine, "path": path}
 
 
 def keys(local, remote=()):
     items = [{"label": n, "machine": None} for n in local] + [{"label": n, "machine": "box"} for n in remote]
-    hop.assign_keys(items)
+    hop.assign_keys(items, {})
     return [it["jump"] for it in items]
 
 
@@ -19,7 +33,7 @@ def check_prefix_free(got):
 def test_keys_from_names():
     got = keys(["just-os", "just-mail", "garden-planner", "sdk", "solar-report", "just-doc", "just-chat",
                 "home-server"], ["just-mail", "server"])
-    assert got == ["o", "m", "g", "sd", "so", "d", "a", "se", "M", "S"], got
+    assert got == ["o", "m", "g", "s", "a", "d", "t", "e", "M", "R"], got
     check_prefix_free(got)
 
 
@@ -27,7 +41,7 @@ def test_keys_clashes():
     """Identical names, a code that starts another one, and names without usable letters."""
     got = keys(["mail", "mail", "os", "osa", "~", "hq"], ["mail"])
     check_prefix_free(got)
-    assert got[-1] == "M" and got[4:6] == ["a", "s"], got
+    assert got[-1] == "M" and got[4:6] == ["a", "d"], got
     assert got == keys(["mail", "mail", "os", "osa", "~", "hq"], ["mail"])  # deterministic
 
 
@@ -42,7 +56,7 @@ def test_space_with_tabs_is_one_row():
     skey = hop.layout_key(None, hop.identity("space", "s1"))
     third = hop.layout_key(None, hop.tab_local_of(terms[2]))
     _, items = hop.build(terms, {"active": {skey: third}})
-    hop.assign_keys(items)
+    hop.assign_keys(items, {})
     (it,) = items
     assert (it["name"], it["jump"], it["state"], it["desc"]) == ("just-os", "o", "waiting",
                                                                  "needs you"), it
@@ -72,7 +86,7 @@ def test_unseen_ranks_between_working_and_done():
     h = hop.Hop()
     h.terms = terms
     h.spaces, h.items = hop.build(terms, {})
-    hop.assign_keys(h.items)
+    hop.assign_keys(h.items, h.keys)
     assert h.items[0]["state"] == "unseen" and [x["state"] for x in h.items[0]["tabs"]] == ["done", "unseen"]
     assert json.loads(h.bar_line())["class"] == "unseen"
 
@@ -114,8 +128,9 @@ def test_closed_section_from_the_hub_cache():
     terms = [term(1, "a", "idle", space="s1")]  # cwd /p/just-os
     terms[0]["cwd"] = "/p/just-os/src"
     _, live = hop.build(terms, {})
-    hop.assign_keys(live)
-    rows = hop.closed_items(cache, mem, terms, live)
+    saved = {}
+    hop.assign_keys(live, saved)
+    rows = hop.closed_items(cache, mem, terms, live, saved)
     assert [(r["machine"], r["name"]) for r in rows] == [(None, "sdk"), (None, "garden"), ("box", "mail"), ("box", "web")]
     keys_ = [it["jump"] for it in live] + [r["jump"] for r in rows]
     check_prefix_free(keys_)
@@ -127,19 +142,12 @@ def test_closed_section_from_the_hub_cache():
 def test_closed_section_follows_the_live_list():
     """A folder live in the cache but closed in hop's list shows; a live one in hop's list does not."""
     cache, mem = sample_state()
-    rows = hop.closed_items(cache, mem, [], [])
+    rows = hop.closed_items(cache, mem, [], [], {})
     assert "just-os" in [r["name"] for r in rows]
     t = term(1, "a", "idle")
     t["address"], t["cwd"] = "box/t1", "/srv/web"
-    assert "web" not in [r["name"] for r in hop.closed_items(cache, mem, [t], [])]
-    assert hop.closed_items(None, {}, [], []) is None  # no perchd data yet
-
-
-def test_keys_avoid_the_reserved_ones():
-    items = [{"label": n, "machine": None} for n in ["osmium", "sdx", "abc"]]
-    hop.assign_keys(items, reserved=["o", "sd"])
-    got = [it["jump"] for it in items]
-    check_prefix_free(got + ["o", "sd"])
+    assert "web" not in [r["name"] for r in hop.closed_items(cache, mem, [t], [], {})]
+    assert hop.closed_items(None, {}, [], [], {}) is None  # no perchd data yet
 
 
 def test_c_toggles_the_section_and_a_key_opens_through_perchd(monkeypatch):
@@ -172,16 +180,89 @@ def test_c_toggles_the_section_and_a_key_opens_through_perchd(monkeypatch):
     assert pokes == ["open local /p/garden"] and not h.show_closed
 
 
-def test_closed_keys_stay_short_with_many_twins():
-    from perchd import hopd
-    rows = [{"label": n, "machine": None} for n in ["assistant", "assistant", "visja-dinamika", "visja-dinamika"] * 8]
-    reserved = list("osmdtiyauxzn")
-    hopd.assign_keys(rows, reserved=reserved)
-    hopd.short_keys(rows, reserved)
-    js = [r["jump"] for r in rows]
-    assert max(map(len, js)) <= 2
-    allk = js + reserved
-    assert not any(i != j and b.startswith(a) for i, a in enumerate(allk) for j, b in enumerate(allk))
+# ---------------------------------------------------------------- saved keys
+def shown(rows, saved, **kw):
+    hop.assign_keys(rows, saved, **kw)
+    return [r["jump"] for r in rows]
+
+
+def test_key_is_kept_when_others_open_and_close():
+    saved = {}
+    assert shown([row("/p/sdk")], saved) == ["s"]
+    assert shown([row("/p/solar"), row("/p/sdk")], saved) == ["o", "s"]  # sdk keeps s
+    assert shown([row("/p/solar")], saved) == ["o"]  # sdk closed
+    assert shown([row("/p/sso"), row("/p/sdk")], saved)[1] == "s"  # reopened
+    assert saved["/p/sdk"] == "s"
+    check_prefix_free(list(saved.values()))
+
+
+def test_saved_keys_run_out_of_single_letters():
+    saved = {}
+    got = shown([row(f"/p/{c}x{n}") for n, c in enumerate(hop.POOL * 3)], saved)
+    assert sum(len(k) == 1 for k in got) == hop.SINGLES and max(map(len, got)) == 2
+    check_prefix_free(got)
+
+
+def test_closed_rows_show_saved_keys_and_temporary_ones_do_not_clash():
+    saved = {}
+    shown([row("/p/sdk"), row("/p/mail")], saved)
+    live = shown([row("/p/mail")], saved)
+    before = dict(saved)
+    closed = [row("/p/sdk"), row("/p/solar"), row("/p/sso", "box"), row("/p/mail", "box")]
+    got = shown(closed, saved, live=live)
+    assert got[0] == saved["/p/sdk"] and got[3] == saved["/p/mail"].upper()
+    assert len(got[1]) == len(got[2]) == 2 and got[2].isupper()
+    check_prefix_free(live + got)
+    assert saved == before  # closed rows save nothing
+
+
+def test_twins_share_the_letters_but_no_two_rows_the_same_key():
+    saved = {}
+    got = shown([row("/p/mail"), row("/p/mail", "box"), row("/p/mail", "box2"), row("/p/mail")], saved)
+    assert got[:2] == ["m", "M"] and list(saved) == ["/p/mail"]
+    check_prefix_free(got)
+    assert not {"m", "M"} & {k[0] for k in got[2:]}, got
+
+
+def test_symlinked_folder_has_the_same_key(tmp_path):
+    (tmp_path / "assistant").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "assistant")
+    saved = {}
+    assert shown([row(str(tmp_path / "assistant"))], saved) == shown([row(str(tmp_path / "link"))], saved)
+    assert len(saved) == 1
+
+
+def test_row_without_a_folder_is_known_by_its_label():
+    saved = {}
+    shown([{"label": "workspace", "machine": None, "path": ""}], saved)
+    assert list(saved) == ["label:workspace"]
+
+
+def test_keys_persist_in_the_file(keys_file):
+    assert hop.load_keys() == {}
+    saved = {}
+    assert hop.assign_keys([row("/p/sdk")], saved)
+    hop.save_keys(saved)
+    assert hop.load_keys() == saved == json.loads(keys_file.read_text())
+    assert not hop.assign_keys([row("/p/sdk")], saved)
+    keys_file.write_text('{"/a": "s", "/b": "sd", "/c": "j", "/d": 3, "/e": "d"}')
+    assert hop.load_keys() == {"/a": "s", "/e": "d"}
+    keys_file.write_text("broken")
+    assert hop.load_keys() == {}
+
+
+def test_refresh_saves_and_a_new_hop_reads_it(keys_file):
+    import asyncio
+
+    class HC:
+        async def call(self, method, params=None):
+            return {"terminals": [term(1, "a", "idle")]} if method == "terminal.list" else {"value": {}}
+
+    h = hop.Hop()
+    h.tty, h.hc = False, HC()
+    asyncio.run(h.refresh())
+    assert json.loads(keys_file.read_text()) == {"/p/just-os": h.items[0]["jump"]}
+    assert hop.Hop().keys == h.keys
 
 
 # ---------------------------------------------------------------- where you are (Alt+Up/Down)

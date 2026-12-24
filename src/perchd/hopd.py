@@ -27,8 +27,10 @@ HOLD_DELAY = 0.0       # Alt held this long after a step shows the list (0 = at 
 HOLD_WATCHDOG = 3.0    # hide anyway this long after the last step (if no release came)
 os.makedirs(STATE, exist_ok=True)
 LOG = os.path.join(STATE, "hop.log")
+KEYS = os.path.join(STATE, "keys.json")  # project folder -> the jump key it keeps
 TABWAIT = 0.6          # after jumping to a space with tabs: the list stays this long for a tab number
 POOL = "asdfgwertyuiozxvbnm"  # no h j k l q p c: those move, open, close, open perchd and show closed projects
+SINGLES = len(POOL) - 4  # saved one-letter keys at most: the other letters start the two-letter keys
 MAXW, MAXNAME = 60, 24  # widest list and longest name, in columns
 # key help, drawn like the just-os popups (style.Help): key in plain text, what it does dimmed
 FOOT = {"pick": [("key", "jump"), ("j/k", "move"), ("l", "open"), ("h", "close"), ("c", "closed"), ("p", "perchd")],
@@ -295,6 +297,7 @@ def build(terms, doc):
         urgent = max(tabs, key=lambda t: RANK[t["state"]])
         last = (doc.get("active") or {}).get(sp["key"])
         items.append({"key": sp["key"], "name": sp["name"], "label": sp["label"], "machine": sp["machine"],
+                      "path": sp["cwd"],
                       "state": urgent["state"], "desc": urgent["msg"], "since": urgent["since"], "tabs": tabs,
                       "active": next((n for n, t in enumerate(tabs) if t["key"] == last), 0),
                       "members": [a for t in tabs for a in t["members"]]})
@@ -337,14 +340,11 @@ def words_of(name):
     return [w for w in re.split(r"[-_ .]+", name.lower()) if w]
 
 
-def assign_keys(items, reserved=()):
-    """Give every item a `jump` (the key to type; `key` is the layout key), derived only from the names in the list.
+def codes_of(items):
+    """Per item, the letters its key is preferably made of, in order.
 
-    An item's code is its name read from the word that tells it apart: leading words
-    shared with a neighbour on the same machine are left out, and so are words that
-    start with a reserved key (h j k l q p). The key is the shortest start of the code that no other code starts with.
-    Items on other machines use capitals. `reserved`: keys already given to other rows (the live list,
-    for the closed section); no new key starts one of them or is the start of one.
+    That is the name read from the word that tells it apart: leading words shared with a neighbour on the
+    same machine are left out, and so are words that start with a reserved key (h j k l q p c).
     """
     words = [words_of(it["label"]) for it in items]
     codes, nameless = [], 0
@@ -360,21 +360,95 @@ def assign_keys(items, reserved=()):
         if not code:  # "~", "123": take the letters in POOL order, each such name starting one later
             code = POOL[nameless % len(POOL):] + POOL[:nameless % len(POOL)]
             nameless += 1
-        code = code.upper() if it["machine"] else code
-        while code and any(code.startswith(r) for r in reserved):
-            code = code[1:]
-        if not code:
-            pool = POOL.upper() if it["machine"] else POOL
-            code = "".join(c for c in pool if c not in reserved)
         codes.append(code)
-    taken = lambda start, i: (any(c.startswith(start) for j, c in enumerate(codes) if j != i)
-                              or any(r.startswith(start) or start.startswith(r) for r in reserved))
-    for i, code in enumerate(codes):  # a code that another one starts with gets one more letter
-        if taken(code, i):
-            pool = POOL.upper() if items[i]["machine"] else POOL
-            codes[i] = next((code + c for c in pool if not taken(code + c, i)), code)
-    for i, (it, code) in enumerate(zip(items, codes)):
-        it["jump"] = next((code[:n] for n in range(1, len(code) + 1) if not taken(code[:n], i)), code)
+    return codes
+
+
+def candidates(code):
+    """Keys to try for a name with letters `code`, best first: its own letters, then any."""
+    yield from code
+    for a in code:
+        yield from (a + b for b in code + POOL if b != a)
+    yield from POOL
+    yield from (a + b for a in POOL for b in POOL)
+
+
+def clashes(key, taken):
+    """One of the two keys is the start of the other, so both cannot be typed."""
+    return any(t.startswith(key) or key.startswith(t) for t in taken)
+
+
+def project_of(it):
+    """What a saved key belongs to: the folder (the real one for a symlink here), on whichever machine."""
+    path = it.get("path")
+    if not path:
+        return "label:" + it["label"]
+    return path.rstrip("/") or "/" if it["machine"] else os.path.realpath(path)
+
+
+def load_keys():
+    """{project: key} from KEYS; entries that cannot be typed or clash with an earlier one are dropped."""
+    try:
+        with open(KEYS) as f:
+            data = dict(json.load(f))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError) as e:
+        log("keys", type(e).__name__, e)
+        return {}
+    saved = {}
+    for project, key in data.items():
+        if isinstance(key, str) and key and set(key) <= set(POOL) and not clashes(key, saved.values()):
+            saved[project] = key
+    return saved
+
+
+def save_keys(saved):
+    try:
+        with open(KEYS + ".tmp", "w") as f:
+            json.dump(saved, f, indent=1)
+        os.replace(KEYS + ".tmp", KEYS)
+    except OSError as e:
+        log("keys", type(e).__name__, e)
+
+
+def assign_keys(items, saved, live=None):
+    """Give every item a `jump` (the key to type; `key` is the layout key).
+
+    `saved`: {project: key}, lower case and prefix-free; rows on other machines show it in capitals.
+    Without `live` the items are the live rows, and a project seen for the first time is added to
+    `saved` for good. With `live` (the live rows' keys) they are closed rows and nothing is added.
+    A row without a saved key to show (a closed project never open, a second row of the same folder)
+    gets a two-letter key for now that clashes with no saved and no shown key.
+    Returns True when `saved` got new keys.
+    """
+    cased = lambda key, it: key.upper() if it["machine"] else key
+    rows = [(it, project_of(it), code) for it, code in zip(items, codes_of(items))]
+    added = False
+    if live is None:
+        for _, project, code in rows:
+            if project in saved:
+                continue
+            full = sum(len(k) == 1 for k in saved.values()) >= SINGLES
+            key = next((k for k in candidates(code)
+                        if not (full and len(k) == 1) and not clashes(k, saved.values())), None)
+            if key:
+                saved[project], added = key, True
+    shown, rest = set(live or ()), []
+    for it, project, code in rows:
+        key = cased(saved.get(project, ""), it)
+        if key and key not in shown:
+            it["jump"] = key
+            shown.add(key)
+        else:
+            rest.append((it, code))
+    used = shown | set(saved.values()) | {k.upper() for k in saved.values()}
+    for it, code in rest:
+        it["jump"] = next((cased(k, it) for k in candidates(code)
+                           if len(k) == 2 and not clashes(cased(k, it), used)), "")
+        if it["jump"]:
+            used.add(it["jump"])
+    return added
 
 
 def live_cwds(terms):
@@ -383,7 +457,7 @@ def live_cwds(terms):
             if t.get("state") != "finished" and "herdr.space" in (t.get("labels") or {})]
 
 
-def closed_items(cache, mem, terms, live_items):
+def closed_items(cache, mem, terms, live_items, saved):
     """hop's closed section: the hub's project folders without a live terminal, each with a `jump`
     that does not clash with the live rows' keys. None when perchd wrote no data yet."""
     if cache is None:
@@ -391,23 +465,8 @@ def closed_items(cache, mem, terms, live_items):
     rows = folders.closed_rows(cache, mem, live_cwds(terms))
     for r in rows:
         r["since"] = folders.ts(r["seen"]) * 1000
-    reserved = [it["jump"] for it in live_items]
-    assign_keys(rows, reserved=reserved)
-    short_keys(rows, reserved)
+    assign_keys(rows, saved, live=[it["jump"] for it in live_items])
     return rows
-
-
-def short_keys(rows, reserved):
-    """Keys longer than two letters (many rows, twin names) become the next free two-letter pair."""
-    keep = [r["jump"] for r in rows if len(r["jump"]) <= 2]
-    clash = lambda k, ks: any(o.startswith(k) or k.startswith(o) for o in ks)
-    for r in rows:
-        if len(r["jump"]) <= 2:
-            continue
-        pool = POOL.upper() if r["machine"] else POOL
-        others = reserved + keep
-        r["jump"] = next((a + b for a in pool for b in pool if not clash(a + b, others)), r["jump"])
-        keep.append(r["jump"])
 
 
 # ---------------------------------------------------------------- the resident process
@@ -418,6 +477,7 @@ class Hop:
         self.hypr = Hypr()
         self.terms, self.doc = [], {}
         self.spaces, self.items = [], []
+        self.keys = load_keys()   # project -> saved jump key
         self.mode = None          # None, "arming", "hold", "pick"
         self.held = False
         self.last_step = 0.0
@@ -482,7 +542,8 @@ class Hop:
             log("refresh", type(e).__name__, e)
             return
         self.spaces, self.items = build(self.terms, self.doc)
-        assign_keys(self.items)
+        if assign_keys(self.items, self.keys):
+            save_keys(self.keys)
         if self.show_closed:
             self.derive_closed()
         rows = self.listed()
@@ -501,7 +562,7 @@ class Hop:
 
     def derive_closed(self):
         cache, mem = self.perchd or (None, {})
-        self.closed = closed_items(cache, mem, self.terms, self.items)
+        self.closed = closed_items(cache, mem, self.terms, self.items, self.keys)
 
     def toggle_closed(self):
         self.show_closed = not self.show_closed

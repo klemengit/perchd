@@ -212,6 +212,11 @@ In the focused list, type a row's key to jump, `j`/`k` move, `l` or Enter go,
 starts parked if needed. If a space has several tabs, a digit right after the jump
 picks a tab.
 
+A project (its folder, on any machine) keeps the key it got the first time it was open,
+in capitals for a row on another machine; the keys are in `~/.local/state/hop/keys.json`.
+To give out keys anew, delete that file and restart hop. A closed project that was never
+open, and a second row of the same folder, get a two-letter key that can change.
+
 In `~/.config/hypr/` (Lua):
 
 ```lua
