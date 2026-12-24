@@ -409,6 +409,7 @@ def main():
     st.add_argument("--json", action="store_true")
     st.add_argument("--as", dest="as_", metavar="HOST", help="the name the caller uses for this machine")
     sub.add_parser("version")
+    sub.add_parser("hop", help="instant session switcher for hc-tui (see `perchd hop --help`)")  # run by perchd.main
     ro = sub.add_parser("roots", help="git root of each path on this machine (JSON {path: root})")
     ro.add_argument("paths", nargs="*")
     ro.add_argument("--json", action="store_true")

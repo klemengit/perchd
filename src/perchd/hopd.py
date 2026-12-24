@@ -1,4 +1,4 @@
-"""The resident process of `hop` (see perchd.hop, the client side that starts it)."""
+"""The resident process of `perchd hop` (see perchd.hop, the client side that starts it)."""
 
 import asyncio
 import fcntl
@@ -168,10 +168,12 @@ def lua_str(s):
 
 
 # ---------------------------------------------------------------- the list
-GLYPH = {"waiting": "◐", "error": "✗", "working": "●", "done": "✓", "idle": "·"}
-RANK = {"waiting": 4, "error": 3, "working": 2, "done": 1, "idle": 0}
-SGR = {"waiting": "33", "error": "31", "working": "32", "done": "32;2", "idle": "90"}
-PANGO = {"waiting": "#e0af68", "error": "#f7768e", "working": "#9ece6a", "done": "#73a05a", "idle": None}
+# unseen: finished and you have not looked yet; done: finished and seen
+GLYPH = {"waiting": "◐", "error": "✗", "working": "●", "unseen": "✓", "done": "✓", "idle": "·"}
+RANK = {"waiting": 5, "error": 4, "working": 3, "unseen": 2, "done": 1, "idle": 0}
+SGR = {"waiting": "33", "error": "31", "working": "32", "unseen": "1;32", "done": "90", "idle": "90"}
+PANGO = {"waiting": "#e0af68", "error": "#f7768e", "working": "#9ece6a", "unseen": "#9ece6a", "done": None,
+         "idle": None}
 TITLE_JUNK = re.compile(r"^[^\w~./]+")
 
 
@@ -185,8 +187,18 @@ def term_state(t):
     msg = (st.get("msg") or "") if isinstance(st, dict) else ""
     if (t.get("labels") or {}).get("just-doc") == "waiting" and "still running" in msg:
         return "waiting"
+    if s in ("done", "idle") and (t.get("turn") or 0) > seen_turn(t):  # hc-tui's unseen rule
+        return "unseen"
     return {"blocked": "waiting", "waiting": "waiting", "error": "error", "working": "working",
             "done": "done"}.get(s, "idle")
+
+
+def seen_turn(t):
+    """The last turn you looked at: hc-tui writes it to the herdr.seen label (missing or broken = 0)."""
+    try:
+        return int((t.get("labels") or {}).get("herdr.seen") or 0)
+    except ValueError:
+        return 0
 
 
 def term_cwd(t):
@@ -268,7 +280,7 @@ def build(terms, doc):
             title = nice or (lead.get("foreground") or {}).get("name") or "shell"
             if state in ("waiting", "error", "working"):  # what it does or asks
                 msg = " ".join((msg or {"waiting": "needs you", "error": "failed"}.get(state, "")).split())
-            else:  # done and idle: the session's title
+            else:  # unseen, done and idle: the session's title
                 msg = nice
             tabs.append({"key": tkey, "local": tl, "space": sp["key"], "state": state, "title": title, "nice": nice,
                          "msg": msg, "since": lead.get("status_ms") or 0, "term": lead["address"], "members": [x["address"] for x in members],
@@ -687,7 +699,7 @@ class Hop:
         for it in self.items:
             tips.append(f"{it['jump']:<{keyw}}  {GLYPH[it['state']]} {it['name']}")
         states = {it["state"] for it in self.items}
-        cls = "waiting" if "waiting" in states else ("error" if "error" in states else "")
+        cls = next((s for s in ("waiting", "error", "unseen") if s in states), "")
         return json.dumps({"text": "  ".join(parts), "tooltip": html.escape("\n".join(tips)) or "no sessions",
                            "class": cls}) + "\n"
 

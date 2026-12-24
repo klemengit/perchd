@@ -9,6 +9,10 @@ def main():
         from perchd import window
 
         sys.exit(window.client(sys.argv[1]))
+    if sys.argv[1:2] == ["hop"]:  # Hyprland keys again: the switcher's client stays light
+        from perchd import hop
+
+        sys.exit(hop.main(sys.argv[2:]))
     from perchd.cli import main as _main
 
     _main()

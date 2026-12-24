@@ -1,5 +1,7 @@
 """hop's rows and key assignment."""
 
+import json
+
 from perchd import hopd as hop
 
 
@@ -46,6 +48,43 @@ def test_space_with_tabs_is_one_row():
                                                                  "needs you"), it
     assert len(it["tabs"]) == 3 and it["active"] == 2 and it["members"] == ["t1", "t2", "t3"], it
     assert hop.tab_strip(it, 20)[1] == "1· 2◐ 3●" and hop.tab_strip(it, 6)[1] == "1· …"
+
+
+def test_finished_is_unseen_until_looked_at():
+    def t(state, turn, seen=None):
+        labels = {} if seen is None else {"herdr.seen": seen}
+        return {"status": {"state": state}, "turn": turn, "labels": labels}
+    for state in ("done", "idle"):
+        assert hop.term_state(t(state, 3, "2")) == "unseen"
+        assert hop.term_state(t(state, 3)) == "unseen"  # never looked at
+        assert hop.term_state(t(state, 3, "3")) == state
+        assert hop.term_state(t(state, 0)) == state
+    assert hop.term_state(t("working", 3)) == "working"
+    assert hop.term_state(t("blocked", 3)) == "waiting"
+
+
+def test_unseen_ranks_between_working_and_done():
+    order = ["waiting", "error", "working", "unseen", "done", "idle"]
+    assert sorted(hop.RANK, key=hop.RANK.get, reverse=True) == order
+    terms = [term(1, "a", "done"), term(2, "b", "done")]
+    terms[0].update(turn=2, labels={**terms[0]["labels"], "herdr.seen": "2"})
+    terms[1]["turn"] = 1
+    h = hop.Hop()
+    h.terms = terms
+    h.spaces, h.items = hop.build(terms, {})
+    hop.assign_keys(h.items)
+    assert h.items[0]["state"] == "unseen" and [x["state"] for x in h.items[0]["tabs"]] == ["done", "unseen"]
+    assert json.loads(h.bar_line())["class"] == "unseen"
+
+
+def test_hop_is_started_through_perchd(monkeypatch, tmp_path):
+    from perchd import hop as client
+    script = tmp_path / "perchd"
+    script.touch(mode=0o755)
+    monkeypatch.setattr(client.sys, "argv", [str(script), "hop", "start"])
+    assert client.self_argv() == [str(script), "hop"]
+    monkeypatch.setattr(client.sys, "argv", ["/x/perchd/__main__.py", "hop", "start"])
+    assert client.self_argv() == [client.sys.executable, "-m", "perchd", "hop"]
 
 
 # ---------------------------------------------------------------- the closed section (c)

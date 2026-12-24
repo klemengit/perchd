@@ -184,9 +184,9 @@ opens one. After an update of perchd, q ends the old hub and the next
 The hub also answers `open HOST PATH` on its socket (hop's closed projects, see below): it
 opens that project as Enter on its row does, and its window stays hidden.
 
-## hop
+## perchd hop
 
-`hop` is a second command in this package: an instant space switcher for hc-tui
+`perchd hop` is an instant space switcher for hc-tui
 on Hyprland. One resident process waits in its own foot window (app-id `hop`) in
 the hidden workspace `special:hop`. A key press only pokes it over a unix socket,
 so the list shows at once. It needs foot, Hyprland (Lua config) and herdr-core
@@ -194,12 +194,16 @@ so the list shows at once. It needs foot, Hyprland (Lua config) and herdr-core
 
 | Command | What it does |
 |---|---|
-| `hop step` | Alt+Up/Down: show the list while Alt is held (hc-tui still switches spaces) |
-| `hop release` | Alt was released: hide the list |
-| `hop pick` | Alt+Space: show the list focused; a key or Enter jumps there |
-| `hop bar` | waybar module: one JSON line per change (optional) |
-| `hop start` / `hop stop` | start or stop the resident process |
-| `hop dump` | print the current list as JSON, for debugging |
+| `perchd hop step` | Alt+Up/Down: show the list while Alt is held (hc-tui still switches spaces) |
+| `perchd hop release` | Alt was released: hide the list |
+| `perchd hop pick` | Alt+Space: show the list focused; a key or Enter jumps there |
+| `perchd hop bar` | waybar module: one JSON line per change (optional) |
+| `perchd hop start` / `perchd hop stop` | start or stop the resident process |
+| `perchd hop dump` | print the current list as JSON, for debugging |
+
+A finished session you have not looked at yet (hc-tui's `herdr.seen` label is behind
+its turn) has a bright green ✓; once seen the ✓ is grey. The waybar module then has the
+class `unseen`, unless something waits or failed.
 
 In the focused list, type a row's key to jump, `j`/`k` move, `l` or Enter go,
 `h` or Esc close, `p` opens perchd, and `c` shows the closed projects that perchd lists
@@ -210,25 +214,25 @@ picks a tab.
 In `~/.config/hypr/` (Lua):
 
 ```lua
-local hop_bin = os.getenv("HOME") .. "/.local/bin/hop"
+local hop = os.getenv("HOME") .. "/.local/bin/perchd hop"
 hl.window_rule({ name = "hop", match = { class = "^hop$" }, float = true, center = true, size = "760 480",
                  no_initial_focus = true, no_anim = true, no_dim = true })
-hl.on("hyprland.start", function () hl.exec_cmd(hop_bin .. " start") end)
+hl.on("hyprland.start", function () hl.exec_cmd(hop .. " start") end)
 
 local hop_armed = false
 for _, key in ipairs({ "up", "down" }) do
     hl.bind("ALT + " .. key, function ()
         hop_armed = true
-        hl.exec_cmd(hop_bin .. " step")
+        hl.exec_cmd(hop .. " step")
     end, { non_consuming = true })
 end
-hl.bind("ALT + SPACE", hl.dsp.exec_cmd(hop_bin .. " pick"))
+hl.bind("ALT + SPACE", hl.dsp.exec_cmd(hop .. " pick"))
 
 -- Alt release (left Alt 64, right Alt 108; state 0 = released)
 hl.on("input.keyboard.key", function (code, _, state)
     if hop_armed and state == 0 and (code == 64 or code == 108) then
         hop_armed = false
-        hl.exec_cmd(hop_bin .. " release")
+        hl.exec_cmd(hop .. " release")
     end
 end)
 ```
@@ -239,8 +243,8 @@ Settings are in `~/.config/hop/config.toml`, read each time the list opens:
 start = "current"    # or "previous" (Enter swaps back) or "waiting" (a space that needs you)
 ```
 
-The log is `~/.local/state/hop/hop.log`. After an update, run `hop stop` and then
-`hop start`.
+The log is `~/.local/state/hop/hop.log`. After an update, run `perchd hop stop` and then
+`perchd hop start`.
 
 ## Autorun and budgets
 

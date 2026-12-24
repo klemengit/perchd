@@ -4,14 +4,14 @@ One resident process runs inside its own foot window (app-id "hop"), parked in
 the hidden workspace special:hop. Nothing starts when you press a key: Hyprland
 binds poke the resident process over a unix socket, and it only shows itself.
 
-  hop step      Alt+Up/Down (non-consuming, so hc-tui still switches spaces):
+  perchd hop step      Alt+Up/Down (non-consuming, so hc-tui still switches spaces):
                 show the list while Alt is held
-  hop release   Alt was released: hide the list
-  hop pick      Alt+Space: show the list focused; a key or Enter jumps there
-  hop bar       waybar module: one JSON line per change (optional)
-  hop start     start the resident process if it is not running
-  hop stop      stop it
-  hop dump      print the current list as JSON (debugging)
+  perchd hop release   Alt was released: hide the list
+  perchd hop pick      Alt+Space: show the list focused; a key or Enter jumps there
+  perchd hop bar       waybar module: one JSON line per change (optional)
+  perchd hop start     start the resident process if it is not running
+  perchd hop stop      stop it
+  perchd hop dump      print the current list as JSON (debugging)
 
 Settings: ~/.config/hop/config.toml, read each time the list opens.
   start = "current"    Alt+Space starts on the space you are on (the default)
@@ -38,11 +38,11 @@ def connect():
 
 
 def self_argv():
-    """How to start this hop again: the `hop` script when that is what runs, else python -m perchd.hop."""
+    """How to start this hop again: the `perchd` script when that is what runs, else python -m perchd."""
     a0 = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
-    if os.path.basename(a0) == "hop" and os.access(a0, os.X_OK):
-        return [a0]
-    return [sys.executable, "-m", "perchd.hop"]
+    if os.path.basename(a0) == "perchd" and os.access(a0, os.X_OK):
+        return [a0, "hop"]
+    return [sys.executable, "-m", "perchd", "hop"]
 
 
 def spawn_daemon():
@@ -109,18 +109,20 @@ def bar_client():
         time.sleep(2)
 
 
-
-def main():
-    """Entry point for the `hop` command."""
-    if len(sys.argv) < 2 or sys.argv[1] != "daemon":
-        if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
-            print(__doc__.strip())
-            sys.exit(0)
-        sys.exit(client(sys.argv[1]))
+def main(argv=None):
+    """Entry point for `perchd hop`; `argv` is what follows "hop"."""
+    argv = sys.argv[1:] if argv is None else argv
+    cmd = argv[0] if argv else "help"
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd != "daemon":
+        return client(cmd)
     from perchd import hopd  # the resident process, with its heavy imports
 
     hopd.run()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
