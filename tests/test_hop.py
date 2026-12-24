@@ -12,7 +12,23 @@ def keys_file(tmp_path, monkeypatch):
     """Never the real ~/.local/state/hop."""
     path = tmp_path / "keys.json"
     monkeypatch.setattr(hop, "KEYS", str(path))
+    monkeypatch.setattr(hop, "SEEN", str(tmp_path / "keys-seen.json"))
     return path
+
+
+def test_forget_keys_drops_keys_unused_for_30_days():
+    saved = {"/a": "a", "/b": "b", "/c": "c"}
+    seen = {"/a": "2026-11-01", "/b": "2026-12-20"}
+    assert hop.forget_keys(saved, seen, {"/b"}, "2026-12-24")
+    assert saved == {"/b": "b", "/c": "c"}  # /a gone; /c had no day, so it starts today
+    assert seen == {"/b": "2026-12-24", "/c": "2026-12-24"}
+    assert not hop.forget_keys(saved, seen, {"/b"}, "2026-12-24")  # nothing new: no write
+
+
+def test_forget_keys_keeps_an_open_project_however_old():
+    saved, seen = {"/a": "a"}, {"/a": "2026-01-01"}
+    hop.forget_keys(saved, seen, {"/a"}, "2026-12-24")
+    assert saved == {"/a": "a"} and seen["/a"] == "2026-12-24"
 
 
 def row(path, machine=None):

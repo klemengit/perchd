@@ -1,6 +1,7 @@
 """The resident process of `perchd hop` (see perchd.hop, the client side that starts it)."""
 
 import asyncio
+import datetime
 import fcntl
 import html
 import json
@@ -28,6 +29,8 @@ HOLD_WATCHDOG = 3.0    # hide anyway this long after the last step (if no releas
 os.makedirs(STATE, exist_ok=True)
 LOG = os.path.join(STATE, "hop.log")
 KEYS = os.path.join(STATE, "keys.json")  # project folder -> the jump key it keeps
+SEEN = os.path.join(STATE, "keys-seen.json")  # project folder -> the last day it was open
+FORGET_DAYS = 30       # a saved key not open for this many days is given up
 TABWAIT = 0.6          # after jumping to a space with tabs: the list stays this long for a tab number
 POOL = "asdfgwertyuiozxvbnm"  # no h j k l q p c: those move, open, close, open perchd and show closed projects
 SINGLES = len(POOL) - 4  # saved one-letter keys at most: the other letters start the two-letter keys
@@ -403,6 +406,44 @@ def load_keys():
     return saved
 
 
+def load_seen():
+    """{project: "YYYY-MM-DD"} from SEEN, or {}."""
+    try:
+        with open(SEEN) as f:
+            return {k: v for k, v in dict(json.load(f)).items() if isinstance(v, str)}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError) as e:
+        log("seen", type(e).__name__, e)
+        return {}
+
+
+def forget_keys(saved, seen, live, today):
+    """Note today for the `live` projects; drop saved keys not open for FORGET_DAYS days.
+
+    A saved key without a day yet counts as seen today. Returns True when `saved` or `seen` changed.
+    """
+    changed = False
+    for project in set(live) | (set(saved) - set(seen)):
+        if seen.get(project) != today:
+            seen[project], changed = today, True
+    cut = (datetime.date.fromisoformat(today) - datetime.timedelta(days=FORGET_DAYS)).isoformat()
+    for project in [p for p in saved if p not in live and seen.get(p, today) < cut]:
+        del saved[project]
+        seen.pop(project, None)
+        changed = True
+    return changed
+
+
+def save_json(path, data):
+    try:
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f, indent=1)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        log("save", path, type(e).__name__, e)
+
+
 def save_keys(saved):
     try:
         with open(KEYS + ".tmp", "w") as f:
@@ -478,6 +519,7 @@ class Hop:
         self.terms, self.doc = [], {}
         self.spaces, self.items = [], []
         self.keys = load_keys()   # project -> saved jump key
+        self.seen = load_seen()   # project -> last day it was open
         self.mode = None          # None, "arming", "hold", "pick"
         self.held = False
         self.last_step = 0.0
@@ -542,6 +584,10 @@ class Hop:
             log("refresh", type(e).__name__, e)
             return
         self.spaces, self.items = build(self.terms, self.doc)
+        if forget_keys(self.keys, self.seen, {project_of(it) for it in self.items},
+                       datetime.date.today().isoformat()):
+            save_keys(self.keys)
+            save_json(SEEN, self.seen)
         if assign_keys(self.items, self.keys):
             save_keys(self.keys)
         if self.show_closed:
