@@ -370,10 +370,10 @@ class InboxRows:
             self.moved = True
             t.move_cursor(row=i)
 
-    FILTER_MOVE = {"up": -1, "down": 1, "ctrl+p": -1, "ctrl+n": 1}  # not ctrl+j/k: herdr switches agents with them
+    FILTER_MOVE = {"up": -1, "down": 1, "alt+k": -1, "alt+j": 1}  # in herdr, alt+j/k move panes
 
     def on_key(self, ev):
-        """While typing in the filter, up/down and ctrl+n/p move the cursor in the results."""
+        """While typing in the filter, up/down and alt+j/k move the cursor in the results."""
         if ev.key in self.FILTER_MOVE and self.query_one("#filter").has_focus:
             ev.stop()
             ev.prevent_default()
@@ -474,7 +474,7 @@ class HomeScreen(InboxRows, Screen):
                     ("q", "close")]
 
     HELP = [("move", [("j k", "move"), ("⏎", "latest session of the folder"), ("l →", "its sessions"),
-                      ("/", "filter (@machine; in it ↑↓ or ctrl+n/p move, ⏎ opens)"), ("0-9", "one machine, 0 = all"),
+                      ("/", "filter (@machine; in it ↑↓ or alt+j/k move, ⏎ opens)"), ("0-9", "one machine, 0 = all"),
                       ("esc", "stop typing, then clear the filter")]),
             ("this row", [("m", "mark or unmark for autorun"), ("x", "forget a closed folder"),
                           ("T", "send the project (folder and sessions) to another machine"), ("- +", "priority"),
@@ -758,7 +758,7 @@ class InboxScreen(InboxRows, Screen):
     ]
 
     HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"),
-                      ("/", "filter (@machine; in it ↑↓ or ctrl+n/p move, ⏎ opens)"),
+                      ("/", "filter (@machine; in it ↑↓ or alt+j/k move, ⏎ opens)"),
                       ("0-9", "one machine, 0 = all"), ("esc", "stop typing, then clear the filter")]),
             ("this row", [("N", "note"), ("P", "promote to project"), ("M", "move to a machine"), ("K", "end idle session"),
                           (">", "suggest a project"), ("x", "forget")]),

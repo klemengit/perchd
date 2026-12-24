@@ -125,7 +125,7 @@ The key bar at the bottom shows only the actions of the selected row. Press `?` 
 | l, → | open the folder's session list (in the list: open the selected session) |
 | h, ←, Backspace | back |
 | n / t | new Claude session in the folder / new session with another agent (agy) |
-| / | filter by name (fuzzy) or path (`@server1` filters by machine); while typing, ↑ ↓ or Ctrl+N / Ctrl+P move through the results and Enter opens one; Esc stops typing and keeps the filter, a second Esc clears it |
+| / | filter by name (fuzzy) or path (`@server1` filters by machine); while typing, ↑ ↓ or Alt+J / Alt+K move through the results and Enter opens one; Esc stops typing and keeps the filter, a second Esc clears it |
 | 0 / 1-9 | all machines / only the n-th machine in hosts.toml |
 | i | inbox |
 | N / M / K | note on a session / move it / end an idle live session |

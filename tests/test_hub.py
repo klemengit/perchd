@@ -95,7 +95,7 @@ def test_sessions_open_with_the_projects_claude_args(home):
 
 
 def test_filter_moves_and_opens_while_typing(home, monkeypatch):
-    """/ then text: up/down and ctrl+n/p move in the results, Enter opens the selected one."""
+    """/ then text: up/down and alt+j/k move in the results, Enter opens the selected one."""
     async def snapshot(self):
         return {"doc": None, "apps": {}, "terminals": []}
     monkeypatch.setattr(hc.HcBackend, "snapshot", snapshot)
@@ -122,7 +122,7 @@ def test_filter_moves_and_opens_while_typing(home, monkeypatch):
             first = app.screen.space()["key"]
             await pilot.press("down")
             second = app.screen.space()["key"]
-            await pilot.press("ctrl+p", "ctrl+n")
+            await pilot.press("alt+k", "alt+j")
             assert app.screen.query_one("#filter").value == "alp"  # the moves typed nothing
             await pilot.press("enter")
             await pilot.pause(0.1)
