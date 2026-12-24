@@ -1228,9 +1228,7 @@ class ProjectScreen(Screen):
             side = f"roadmap {p['done']}/{p['total']} · {side}"
         t = rule("autorun", width, side).append("\n  ")
         run = self.app.autorun_of(self.sp)
-        if not p["enabled"]:
-            t.append("disabled", DIM).append(" · e turns it on, r runs it once", DIM)
-        elif run:
+        if run:  # a run started by hand goes on while the project is off for the timer
             t.append("● ", GREEN).append(f"running {ago(run.get('started')).replace(' ', '')}", FG)
             if "manual" in run:
                 t.append(" · ", DIM).append("by hand" if run["manual"] else "scheduled", DIM)
@@ -1243,6 +1241,8 @@ class ProjectScreen(Screen):
             for line in activity_lines(self.activity.get(run.get("session_id")) or {}, width - 3):
                 t.append("\n  ").append_text(line)
             return self.query_one("#strip", Static).update(t)
+        elif not p["enabled"]:
+            t.append("disabled", DIM).append(" · e turns it on, r runs it once", DIM)
         else:
             t.append_text(state_text(p["state"]))
             if p.get("sync"):

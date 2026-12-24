@@ -293,8 +293,8 @@ def test_budget_groups_and_adjusts(home, monkeypatch):
     assert caps == [("a@x", 2, 11.0), ("b@x", 3, 9.0)]
 
 
-@pytest.mark.parametrize("old", [False, True])
-def test_autorun_section_lists_running_agents(home, monkeypatch, old):
+@pytest.mark.parametrize("old,enabled", [(False, True), (True, True), (False, False)])
+def test_autorun_section_lists_running_agents(home, monkeypatch, old, enabled):
     """The running agents and the main session's last call; nothing from a perchd without `activity`."""
     run = {"project": "app", "session_id": "s-run", "started": NOW}
     agent = {"model": "claude-sonnet-5-5", "tool": "Bash", "detail": "python " + "x" * 300, "at": NOW}
@@ -302,7 +302,7 @@ def test_autorun_section_lists_running_agents(home, monkeypatch, old):
                 + [{**agent, "desc": "old one", "state": "done"}],
                 "main": {"tool": "Read", "detail": "a.py", "at": NOW}}
     project = {"name": "app", "path": "/p/app", "roadmap": "ROADMAP.md", "account": "auto", "priority": 50,
-               "enabled": True, "paused": False, "state": "running", "blocked": None, "done": 1, "total": 2}
+               "enabled": enabled, "paused": False, "state": "running", "blocked": None, "done": 1, "total": 2}
     fake_hub(home, monkeypatch, [], {"projects": [project], "running": run, "runs": [run]})
     base = AutorunApp.call
 
@@ -320,7 +320,7 @@ def test_autorun_section_lists_running_agents(home, monkeypatch, old):
             await pilot.pause(0.8)
             return app.screen.query_one("#strip", Static).render().plain
     text = asyncio.run(go())
-    assert "running" in text
+    assert "running" in text and "disabled" not in text  # a run by hand of a project off for the timer
     if old:
         assert "agents" not in text and "main" not in text
         return
