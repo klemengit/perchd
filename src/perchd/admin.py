@@ -9,13 +9,13 @@ from perchd import core
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import DataTable, Static
 
-from perchd.ui import (AMBER, CYAN, DIM, FG, MAGENTA, RED, BLUE, TEAL, TRACK, SELECTION, InlinePrompt, InputScreen, Table,
-                        KeyBar, PickHostScreen, ago, bar, crumb)
+from perchd.ui import (AMBER, CYAN, DIM, FG, MAGENTA, RED, TEAL, CURSOR_BG, WHITE, InlinePrompt, InputScreen, Table,
+                        KeyBar, HopBar, PickHostScreen, bar, crumb, cursor_mark, rule)
 
 
 class BudgetPanel(Widget, can_focus=True):
@@ -29,9 +29,6 @@ class BudgetPanel(Widget, can_focus=True):
         super().__init__()
         self.b = b
         self.row = next((i for i, d in enumerate(b["days"]) if d["today"]), 0)
-
-    def on_mount(self):
-        self.border_title = self.app.acc_label(self.b["email"])
 
     def action_move(self, d):
         self.row = (self.row + d) % 7
@@ -51,37 +48,40 @@ class BudgetPanel(Widget, can_focus=True):
         self.app.set_cap(self.b["email"], day["day"], new)
         self.refresh()
 
+    def on_focus(self):
+        self.refresh()
+
+    def on_blur(self):
+        self.refresh()
+
     def render(self):
-        b, w = self.b, max(6, self.content_size.width - 58)  # 14 more for "  autorun held"
-        scale = max(20.0, max(d["cap"] for d in b["days"]))
-        t = Text()
-        for i, d in enumerate(b["days"]):
-            sel = i == self.row and self.has_focus
-            line = Text("▎", BLUE) if sel else Text("›" if i == self.row else " ", DIM)
-            line.append(f"Day {d['day']}  {d['weekday']}  ", f"bold {FG}" if d["today"] else FG)
-            line.append_text(bar(d["cap"], scale, w, color=MAGENTA)).append(f" {d['cap']:>4g}%  ", FG)
-            if "allowed" in d:
-                line.append(f"Σ {d['allowed']:>4g}%  ", DIM)
-            if d["spent"] is None:
-                line.append("no data" if d.get("past") else "plan", DIM)
-            else:
-                line.append(f"spent {d['spent']:.1f}%", FG)
-                if d["spent"] > d["cap"]:
-                    line.append("  autorun held", DIM)
-            if d["today"]:
-                line.stylize(f"on {TRACK}")
-            if sel:
-                line.stylize(f"on {SELECTION}")
-            t.append_text(line.append("\n"))
-        t.append("\nautorun allowances sum ", DIM).append(f"{b['cap_sum']:g}% / 100%", FG)
-        if b["cap_sum"] > 100:
-            t.append("  (max 7-day % still applies)", DIM)
-        t.append("\nused ", DIM).append(f"{b['week_used']}%", FG)
+        b, width = self.b, max(20, self.content_size.width - 1)
+        side = f"used {b['week_used']}%"
         if b.get("allowed") is not None:
-            t.append(" of ", DIM).append(f"{b['allowed']:g}%", FG).append(" allowed so far", DIM)
+            side += f" of {b['allowed']:g}% so far"
         if b.get("reset"):
             r = datetime.fromisoformat(b["reset"]).astimezone(core.zone())
-            t.append(f"   resets {r:%a %H:%M} (in {ago(b['reset'])})", DIM)
+            side += f" · resets {r:%a %H:%M}"
+        t = rule(self.app.acc_label(b["email"]), width, side)
+        for i, d in enumerate(b["days"]):
+            sel = i == self.row and self.has_focus
+            line = Text(f"   {d['weekday']}  ", f"bold {WHITE}" if d["today"] else FG)
+            n = min(16, max(1 if d["cap"] else 0, round(d["cap"] / 100 * 16)))
+            line.append(("━" * n).ljust(16), MAGENTA).append(f" {d['cap']:>3g}%", FG)
+            if d["spent"] is None:
+                line.append("    no data" if d.get("past") else "    plan", DIM)
+            else:
+                line.append(f"    spent {d['spent']:.1f}%", FG if d["today"] else DIM)
+                if d["spent"] > d["cap"]:
+                    line.append("  autorun held", DIM)
+            if sel:
+                line.pad_right(max(0, width - 1 - line.cell_len))
+                line.stylize(f"on {CURSOR_BG}")
+            t.append("\n").append_text(cursor_mark(sel)).append_text(line)
+        if abs(b["cap_sum"] - 100) > 0.01:
+            t.append(f"\n     allowances sum {b['cap_sum']:g}% / 100%", DIM)
+            if b["cap_sum"] > 100:
+                t.append("  (max 7-day % still applies)", DIM)
         return t
 
 
@@ -89,21 +89,26 @@ class BudgetScreen(Screen):
     """Allowances per account and day of its week; changes go to all hosts."""
 
     BINDINGS = [Binding("h,left", "app.pop_screen", "back")]
-    KEYS = [("h ⌫", "back"), ("j k", "day"), ("- +", "allowance -1/+1 %"), ("tab", "next account")]
     HELP = [("move", [("j k", "day"), ("tab", "next account"), ("h ⌫", "back")]),
             ("this row", [("- +", "allowance -1/+1 %")]), ("more", [("q", "close the hub")])]
 
+    @property
+    def FOOT(self):
+        return [("- +", "allowance"), ("tab", "next account"), ("?", "keys"), ("h", "back"),
+                ("q", "hide" if self.app.resident else "close")]
+
     def compose(self) -> ComposeResult:
-        yield Static(crumb("projects", "budget", right="autorun only: it waits once Σ is used; your own sessions are not limited"),
-                     classes="top")
-        with Horizontal(id="budgets"):
+        yield Static(Text("  ").append("budget", f"bold {WHITE}")
+                     .append("  autorun only: it waits once the day's allowance is used; "
+                             "your own sessions are not limited", DIM), id="budgethead")
+        with VerticalScroll(id="budgets", can_focus=False):
             seen = set()  # each account once, by email, from the first host that has it
             for h in self.app.online():
                 for b in self.app.data[h]["status"].get("budget", []):
                     if b["email"] not in seen:
                         seen.add(b["email"])
                         yield BudgetPanel(b)
-        yield KeyBar()
+        yield HopBar()
 
     def on_mount(self):
         panels = self.query(BudgetPanel)

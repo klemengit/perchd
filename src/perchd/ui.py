@@ -199,6 +199,31 @@ NAV_KEYS = {"j k", "h", "l", "⏎", "l ⏎", "h ⌫", "esc h", "←", "→", "�
 COMMON_KEYS = {"q", "esc", "/", "i", "o", "a", "b", "c", "s", "S", "p", "R"}
 
 
+# hop's style (see hopd's draw): no boxes, rule lines between groups, a yellow letter per row.
+CURSOR_BG, RULE, WHITE = "#3a3a3a", P["border"], "#ffffff"
+HOP_GLYPH = {"waiting": ("◐", AMBER), "working": ("●", GREEN), "idle": ("·", P["dark3"])}
+
+
+def rule(name, width, right=""):
+    """'   name ─────── right' across `width` columns."""
+    t = Text(f"   {name} ", DIM, no_wrap=True, overflow="crop")
+    right = f" {right}" if right else ""
+    t.append("─" * max(2, width - t.cell_len - Text(right).cell_len - 1), RULE)
+    return t.append(right, DIM)
+
+
+def cursor_mark(selected):
+    return Text("▌", f"bold {BLUE}") if selected else Text(" ")
+
+
+def short_ago(iso):
+    """One unit of the time since an ISO time, as in hop: 'now', '5m', '3h', '2d'."""
+    if not iso:
+        return "-"
+    s = abs(datetime.fromisoformat(iso).timestamp() - time.time())
+    return "now" if s < 60 else f"{int(s // 86400)}d" if s >= 86400 else f"{int(s // 3600)}h" if s >= 3600 else f"{int(s // 60)}m"
+
+
 FILTER_KEYS = [("type", "filter"), ("↑↓", "move"), ("⏎", "open"), ("esc", "stop typing")]
 
 
@@ -255,6 +280,29 @@ class KeyBar(Static):
                 t.append(" · ", DARK3)
                 used += 3
             t.append(key, BLUE).append(" " + label, DIM)
+            used += n
+        return t
+
+
+class HopBar(KeyBar):
+    """hop's help line: only the keys the screen lists in `FOOT`, without separators or a background."""
+
+    DEFAULT_CSS = "HopBar { background: $tn-bg; padding: 0 2; }"
+
+    def render(self):
+        if getattr(self.app, "asking", None):
+            return super().render()
+        width = max(20, self.content_size.width or self.app.size.width - 4)
+        t, used = Text(), 0
+        for key, label in getattr(self.screen, "FOOT", []):
+            n = len(key) + 1 + len(label)
+            if used and used + 2 + n > width:  # an item never splits across lines
+                t.append("\n")
+                used = 0
+            elif used:
+                t.append("  ")
+                used += 2
+            t.append(key, FG).append(" " + label, DIM)
             used += n
         return t
 

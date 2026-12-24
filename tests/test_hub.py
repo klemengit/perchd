@@ -21,7 +21,7 @@ def past(sid, harness):
 
 @pytest.fixture
 def hub(home, monkeypatch):
-    """run(harnesses of one folder) -> (home columns, home rows, project columns, project rows)."""
+    """run(harnesses of one folder) -> (home columns, home rows, project lines)."""
     async def snapshot(self):
         return {"doc": None, "apps": {}, "terminals": []}
     monkeypatch.setattr(hc.HcBackend, "snapshot", snapshot)
@@ -58,22 +58,23 @@ def hub(home, monkeypatch):
                 app.push_screen(ProjectScreen("local:/p/app"))
                 for _ in range(10):
                     await pilot.pause(0.05)
-                return (*h, *table(app))
+                return (*h, [r[1] for r in table(app)[1]])
         return asyncio.run(go())
     return run
 
 
 def test_no_agent_column_with_claude_alone(hub):
-    hcols, hrows, pcols, prows = hub(["claude"])
-    assert "agent" not in hcols and "agent" not in pcols
-    assert all(len(r) == len(hcols) for r in hrows) and all(len(r) == len(pcols) for r in prows)
-    assert any("claude title" in r[pcols.index("session")] for r in prows)
+    hcols, hrows, lines = hub(["claude"])
+    assert "agent" not in hcols
+    assert all(len(r) == len(hcols) for r in hrows)
+    line = next(x for x in lines if "claude title" in x)
+    assert "claude ·" not in line and line.startswith(" a ")  # no agent named; its row letter
 
 
 def test_agent_column_with_another_agent(hub):
-    hcols, hrows, pcols, prows = hub(["claude", "agy"])
+    hcols, hrows, lines = hub(["claude", "agy"])
     assert [r[hcols.index("agent")] for r in hrows if r[0] == "app"] == ["claude agy"]
-    assert sorted(r[pcols.index("agent")] for r in prows) == ["agy", "claude"]
+    assert [x.split()[3:4] for x in lines if " title" in x] == [["claude"], ["agy"]]
     hit = next(r for r in hrows if r[0] == "app question")
     assert hit[hcols.index("agent")] == "" and hit[hcols.index("live")] == "closed"
 
@@ -212,3 +213,81 @@ def test_esc_stops_typing_then_clears(home, monkeypatch):
     assert kept == ("alp", False)
     assert moved[0] == "alp" and moved[1] in ("local:/p/alpha", "local:/p/alps")
     assert after == "" and not shown
+
+
+def fake_hub(home, monkeypatch, sessions, extra=None):
+    """One folder /p/app with `sessions`; `extra` edits the status of this machine."""
+    async def snapshot(self):
+        return {"doc": None, "apps": {}, "terminals": []}
+    monkeypatch.setattr(hc.HcBackend, "snapshot", snapshot)
+    (home.parent / "perchd/config/hosts.toml").write_text('hosts = ["local"]\n')
+    status = {**core.status("local"), **(extra or {})}
+
+    async def call(self, host, *args, **kw):
+        if args[:1] == ("status",):
+            return True, json.dumps(status)
+        if args[:2] == ("sessions", "--recent"):
+            return True, json.dumps([{"path": "/p/app", "last_activity": NOW, "sessions": len(sessions)}])
+        if args[:2] == ("sessions", "--json") and len(args) > 2:
+            return True, json.dumps(sessions)
+        return False, "not faked"
+    monkeypatch.setattr(AutorunApp, "call", call)
+
+
+def test_project_row_letters_open_and_c_shows_older(home, monkeypatch):
+    """A row's letter opens it; the action keys are no letters; c unfolds the older past sessions."""
+    sessions = [{**past(f"s{i}", "claude"), "title": f"title {i}"} for i in range(8)]
+    fake_hub(home, monkeypatch, sessions)
+    opened = []
+    monkeypatch.setattr(AutorunApp, "resume", lambda self, key, s: opened.append(s["id"]))
+    assert not set(ProjectScreen.LETTERS) & set("ntKNMTmruweLARvcjklhq")
+
+    async def go():
+        app = AutorunApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(0.5)
+            app.push_screen(ProjectScreen("local:/p/app"))
+            await pilot.pause(0.5)
+            scr = app.screen
+            t = scr.query_one(DataTable)
+
+            def lines():
+                return [(str(t.get_row_at(i)[0]), str(t.get_row_at(i)[1])) for i in range(t.row_count)]
+            folded = lines()
+            assert scr.selected()["past"]["id"] == "s0"  # the cursor starts below the group rule
+            await pilot.press("d", "j")
+            await pilot.pause(0.1)
+            bars = [text for mark, text in lines() if mark == "▌"]
+            await pilot.press("c")
+            await pilot.pause(0.1)
+            return folded, bars, lines()
+    folded, bars, unfolded = asyncio.run(go())
+    assert opened == ["s2"]
+    assert len(bars) == 1 and "title 3" in bars[0]
+    assert "past ───" in folded[0][1] and "2 more · c shows them" in folded[-1][1]
+    assert sum("title " in text for _, text in folded) == 6 and sum("title " in text for _, text in unfolded) == 8
+
+
+def test_budget_groups_and_adjusts(home, monkeypatch):
+    """One group per account under a rule; - and + change the day under the cursor, tab goes on."""
+    def account(email):
+        days = [{"day": i + 1, "weekday": d, "cap": 10.0, "allowed": 10.0 * (i + 1), "today": i == 1,
+                 "past": i < 2, "spent": 1.0 if i < 2 else None} for i, d in enumerate(core.DAYS)]
+        return {"email": email, "alias": "", "days": days, "cap_sum": 70.0, "week_used": 2,
+                "allowed": 20.0, "reset": None}
+    fake_hub(home, monkeypatch, [], {"budget": [account("a@x"), account("b@x")]})
+    caps = []
+    monkeypatch.setattr(AutorunApp, "set_cap", lambda self, email, day, value: caps.append((email, day, value)))
+
+    async def go():
+        app = AutorunApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(0.5)
+            await pilot.press("b")
+            await pilot.pause(0.3)
+            text = app.screen.focused.render().plain
+            await pilot.press("plus", "tab", "j", "minus")
+            return text
+    text = asyncio.run(go())
+    assert "used 2% of 20% so far" in text and "▌   " in text and "allowances sum 70% / 100%" in text
+    assert caps == [("a@x", 2, 11.0), ("b@x", 3, 9.0)]

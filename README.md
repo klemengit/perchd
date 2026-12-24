@@ -97,11 +97,12 @@ directory. At the top: each account's 7-day and 5-hour usage, how much of its
 autorun allowance is left, and the autorun window.
 
 Open a folder with `l` to see its live and past sessions and a preview of the
-selected one. For a project marked for autorun, the strip at the bottom shows
+selected one; the letter in front of a session opens it, and `c` shows the older
+past sessions. For a project marked for autorun, the section at the bottom shows
 its state and priority, then the next decision and the last run with its end
 reason. While a run goes, it shows instead who started it (by hand or
 scheduled) and for how long, what stops it (allowance, 5h and 7d limits,
-weekly reset, window end), and its commits and current step. A run started by
+weekly reset, window end) and its current step. A run started by
 hand shows `by hand`
 on the home screen, and `by hand, past 05:00` once the window has closed.
 
@@ -293,8 +294,8 @@ with the soonest weekly reset goes first, unless the project is pinned to one
 account.
 
 The budget screen (`b`) shows each account's week, ordered from its weekly
-reset, with the allowance per day, the sum so far (`Σ`) and the actual spend
-per day. `-` and `+` change the selected day (Day 1..7 of that account's week)
+reset, with the allowance per day and the actual spend per day; the line above
+each account gives the sum allowed so far. `-` and `+` change the selected day (Day 1..7 of that account's week)
 on all machines.
 
 ![The budget screen: the allowance per day of each account's week, the allowance so far and the spend, for two accounts](docs/img/budget.png)

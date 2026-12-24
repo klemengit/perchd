@@ -227,6 +227,8 @@ question in the key bar: y yes · n (or Esc) no.
 |---|---|
 | l, →, Enter | open the selected session (see Opening sessions) |
 | h, ← | back to the home screen |
+| a s d f g y i o p z x b | open the session with that letter |
+| c | all past sessions, or the newest 6 |
 | n | new Claude session in the folder |
 | t | new session with another agent (agy), with a list when there are several |
 | K | end an idle live session (after y); refused while it works |

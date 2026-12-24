@@ -352,7 +352,7 @@ async def shoot():
 
         await pilot.press("b")
         await settle(pilot)
-        await save("budget", pilot, 20)
+        await save("budget", pilot, 24)
         await pilot.press("h")
         await settle(pilot)
 

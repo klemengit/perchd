@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 
 from rich.text import Text
 from textual import events, work
+from textual.coordinate import Coordinate
 from textual.css.query import NoMatches
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -50,8 +51,10 @@ from perchd import core, harness, sessions, window
 from perchd import folders as hubfolders
 from perchd.folders import folder_name, host_of, is_home as folders_is_home, ts as _ts
 from perchd.theme import THEME
-from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table, mark_match, state_text,
-                        FilterLine, HelpScreen, InlinePrompt, KeyBar, conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens)
+from perchd.ui import (AMBER, BLUE, CYAN, DIM, FG, FG_DARK, LIVE_COLOR, LIVE_GLYPH, MAGENTA, RED, TEAL, Table,
+                       mark_match, state_text, FilterLine, HelpScreen, InlinePrompt, KeyBar,
+                       conv_text, LogScreen, ago, bar, crumb, limits_text, live_text, tokens,
+                       CURSOR_BG, GREEN, HOP_GLYPH, WHITE, HopBar, cursor_mark, rule, short_ago)
 
 
 HUB_DEFAULTS = {"hosts": ["local"], "remote_cmd": "~/.local/bin/perchd", "hc_cmd": "hc",
@@ -889,7 +892,8 @@ class InboxScreen(InboxRows, Screen):
 
 # ---------------------------------------------------------------- project
 class ProjectScreen(Screen):
-    """One project folder: live sessions, recent past sessions, a preview and, when marked, the autorun strip."""
+    """One project folder in hop's style: live and past sessions (a letter opens one), the conversation
+    of the cursor row and, below it, the autorun state."""
 
     BINDINGS = [
         Binding("enter", "jump", "jump", priority=True),
@@ -904,46 +908,33 @@ class ProjectScreen(Screen):
         Binding("w", "app.answer_blocked", "answer"),
         Binding("e", "app.project_form", "edit"), Binding("L", "app.show_log", "last run"),
         Binding("A", "app.cycle_account", "account", show=False), Binding("R", "reload", "refresh", show=False),
-        Binding("v", "raw", "raw screen", show=False),
+        Binding("v", "raw", "raw screen", show=False), Binding("c", "more", "more", show=False),
         Binding("pageup", "page(-1)", show=False, priority=True), Binding("pagedown", "page(1)", show=False, priority=True),
     ]
     raw = False  # v: live sessions show the terminal screen instead of the conversation
+    show_all = False  # c: every past session, not only the newest PAST_SHOWN
+    PAST_SHOWN = 6
+    LETTERS = "asdfgyiopzxb"  # row letters: none of them is an action key of this screen
 
     @property
-    def KEYS(self):
-        """Only the keys that apply to the selected row and this project."""
-        r = self.selected()
+    def FOOT(self):
+        """The help line: the main keys only, `?` lists all of them."""
         p = self.current()[1]
-        k = [("j k", "move"), ("l ⏎", "open")] if r else []
-        k += [("h ⌫", "back"), ("n", "new session")]
-        if len(self.app.harnesses_on(self.sp)) > 1:
-            k.append(("t", "other agent"))
-        if r and "live" in r and r["live"]["state"] == "idle":
-            k.append(("K", "kill"))
-        if r and "run" not in r:
-            k.append(("N", "note"))
-            if "move" in row_harness(r).caps:
-                k.append(("M", "move"))
-        if r and "live" in r and self.has_conversation(r):
-            k.append(("v", "conversation" if self.raw else "screen"))
-        if r:
-            k.append(("PgUp PgDn", "scroll"))
-        if len(self.app.hosts) > 1:
-            k.append(("T", "send project"))
-        k.append(("m", "unmark" if p else "mark for autorun"))
-        if p:
-            k += [("r", "autorun now"), ("- +", "prio"), ("spc", "pause")]
-            if p.get("blocked"):
-                k += [("u", "unblock"), ("w", "answer")]
-            k += [("e", "edit"), ("A", "account"), ("L", "last run")]
-        return k + [("q", "close")]
+        k = [("key", "open")] if self.letters else []
+        k += [("j/k", "move"), ("n", "new")]
+        k += [("r", "autorun now"), ("spc", "pause")] if p else [("m", "mark for autorun")]
+        if p and p.get("blocked"):
+            k += [("w", "answer"), ("u", "unblock")]
+        return k + [("?", "keys"), ("h", "back"), ("q", "hide" if self.app.resident else "close")]
 
-    HELP = [("move", [("j k", "move"), ("l → ⏎", "open"), ("h ← ⌫", "back"), ("PgUp PgDn", "scroll the preview")]),
+    HELP = [("move", [("a s d …", "open the row with that letter"), ("j k", "move"), ("l → ⏎", "open"),
+                      ("h ← ⌫", "back"), ("PgUp PgDn", "scroll the conversation")]),
             ("this row", [("n", "new session"), ("t", "new session with another agent (agy)"),
                           ("K", "end idle session"), ("N", "note"), ("M", "move to a machine"),
                           ("v", "conversation or screen")]),
-            ("this project", [("T", "send the folder and all its sessions to another machine")]),
-            ("this project", [("m", "mark or unmark for autorun"), ("r", "autorun now"), ("- +", "priority"),
+            ("view", [("c", "all past sessions or the newest")]),
+            ("this project", [("T", "send the folder and all its sessions to another machine"),
+                              ("m", "mark or unmark for autorun"), ("r", "autorun now"), ("- +", "priority"),
                               ("space", "pause"), ("u", "unblock"), ("w", "answer a blocked project"), ("e", "edit"),
                               ("A", "account"), ("L", "last run")]),
             ("more", [("R", "refresh"), ("q", "close the hub")])]
@@ -951,40 +942,32 @@ class ProjectScreen(Screen):
     def __init__(self, key):
         super().__init__()
         self.key = key
-        self.rows: list[dict] = []
+        self.rows: list[dict] = []  # one per table line; group rules and notes have a "hdr:" key
+        self.letters: dict = {}     # row letter -> table line
         self.previews: dict = {}
         self.steps: dict = {}  # session id -> first line of the run's last reply
+        self.why = ""          # why the past sessions could not be read
+        self.width_ = 0
+        self.last_row = 0
 
     def compose(self) -> ComposeResult:
-        yield Static(id="crumb", classes="top")
         yield Static(id="head")
-        yield Table(id="sessions")
+        yield Table(id="sessions", show_header=False, cell_padding=0)
+        yield Static(id="convrule")
         with VerticalScroll(id="preview"):
             yield Static(id="previewtext")
         yield Static(id="strip")
-        yield KeyBar()
+        yield HopBar()
 
     def on_mount(self):
-        t = self.query_one(DataTable)
-        t.border_title = "sessions"
-        self.set_columns(False)
-        self.query_one("#preview").border_title = "preview"
         self.refresh_view()
-        t.focus()
+        self.query_one(DataTable).focus()
         self.load()
 
-    def set_columns(self, agent):
-        """(Re)build the columns; `agent` adds the agent column."""
-        self.agent_col = agent
-        fixed = 9 + 8 + 7 + 4 + (6 if agent else 0)
-        what = max(30, min(90, self.app.size.width - 7 - 2 * (6 if agent else 5) - fixed))
-        t = self.query_one(DataTable)
-        t.clear(columns=True)
-        for k, title, w in (("state", "state", 9), ("when", "when", 8), *([("agent", "agent", 6)] if agent else []),
-                            ("what", "session", what), ("tokens", "tokens", 7), ("acct", "acct", 4)):
-            t.add_column(title, key=k, width=w)
-
     def on_screen_resume(self):
+        self.refresh_view()
+
+    def on_resize(self, ev):
         self.refresh_view()
 
     @property
@@ -998,9 +981,8 @@ class ProjectScreen(Screen):
     async def load(self):
         """Fetch past sessions of this folder from its machine (parsed there, cached by mtime)."""
         sp = self.sp
-        t = self.query_one(DataTable)
         why = await self.app.fetch_past(self.key)
-        t.border_subtitle = f"past sessions on {host_of(sp['machine'])}: {why}" if why else ""
+        self.why = f"past sessions on {host_of(sp['machine'])}: {why}" if why else ""
         self.refresh_view()
 
     def action_reload(self):
@@ -1011,41 +993,87 @@ class ProjectScreen(Screen):
         self.app.pop_screen()
 
     def action_cursor(self, d):
+        """j/k: next or previous session, skipping the group rules."""
         t = self.query_one(DataTable)
-        t.action_cursor_down() if d > 0 else t.action_cursor_up()
+        i = t.cursor_row + d
+        while 0 <= i < len(self.rows) and self.is_hdr(i):
+            i += d
+        if 0 <= i < len(self.rows):
+            t.move_cursor(row=i)
+
+    def action_more(self):
+        self.show_all = not self.show_all
+        self.refresh_view()
+
+    def on_key(self, ev):
+        """A row's letter selects and opens it."""
+        i = self.letters.get(ev.character)
+        if i is None or self.app.asking or isinstance(self.app.focused, Input):
+            return
+        ev.stop()
+        ev.prevent_default()
+        self.query_one(DataTable).move_cursor(row=i)
+        self.action_jump()
+
+    def is_hdr(self, i):
+        return self.rows[i]["key"].startswith("hdr:")
+
+    def line(self, r, selected):
+        """The two cells of a table line: the cursor bar and the row."""
+        if "text" in r:
+            return cursor_mark(False), r["text"]
+        width = self.width_ - 1
+        title_w = max(20, min(56, width * 45 // 100))
+        desc_w = max(0, width - title_w - 14)
+        dim = "past" in r
+        glyph, color = r["glyph"]
+        title = Text(r["title"].replace("\n", " "), FG_DARK if dim and not selected else
+                     WHITE if selected else f"bold {FG}")
+        title.truncate(title_w, overflow="ellipsis", pad=True)
+        desc = Text(r["desc"].replace("\n", " "), FG if selected else DIM)
+        desc.truncate(desc_w, overflow="ellipsis", pad=True)
+        t = Text(" ", no_wrap=True).append(r["letter"] or " ", f"bold {AMBER}").append(" ").append(glyph, color)
+        t.append(" ").append_text(title).append("  ").append_text(desc).append(f"{r['age']:>6} ", DIM)
+        if selected:
+            t.stylize(f"on {CURSOR_BG}")
+        return cursor_mark(selected), t
+
+    def mark_cursor(self):
+        """Move the cursor bar and the grey background to the cursor row."""
+        t = self.query_one(DataTable)
+        for i, r in enumerate(self.rows[:t.row_count]):
+            sel = i == t.cursor_row and not self.is_hdr(i)
+            if sel != r.get("selected", False):
+                r["selected"] = sel
+                for c, cell in enumerate(self.line(r, sel)):
+                    t.update_cell_at(Coordinate(i, c), cell)
+        t._shown = [(self.line(r, r.get("selected", False)), {}) for r in self.rows]
 
     def refresh_view(self):
         sp = self.sp
         if not sp:
             return
         h, p = self.current()
-        self.query_one("#crumb", Static).update(crumb("projects", sp["name"]))
         live = self.app.live.get(self.key)
         past = self.app.past.get(self.key)
-        sep = " · "
-        head = Text().append("path ", DIM).append(sp["path"], f"bold {FG}")
-        head.append(sep, DIM).append("machine ", DIM).append(sp["machine"] or "local", BLUE)
+        width = self.app.size.width
+        head = Text("\n  ").append(sp["name"], f"bold {WHITE}")
+        head.append(f"  {sp['machine'] or 'local'} · {short_path(sp['path'], 60)}", DIM)
+        if p:
+            head.append(f" · account {self.app.acc_label(str(p.get('account', 'auto')))}", DIM)
+            summ = self.app.summ.get(h, {}).get(p["name"], {})
+            head.append(f"        {tokens(summ.get('tokens_today'))} today", DIM)
         if not live:
             seen = max(filter(None, (sp.get("last_seen"), sp.get("last_activity"))), default=None)
-            head.append(sep, DIM).append(f"no live terminals, last active {ago(seen)} ago", AMBER)
-        if p:
-            acc = str(p.get("account", "auto"))
-            summ = self.app.summ.get(h, {}).get(p["name"], {})
-            head.append(sep, DIM).append("account ", DIM).append(self.app.acc_label(acc), CYAN)
-            head.append(sep, DIM).append("roadmap ", DIM)
-            if p["total"]:
-                head.append_text(bar(p["done"], p["total"], 8, color=BLUE)).append(f" {p['done']}/{p['total']}", FG)
-            else:
-                head.append("-", DIM)
-            head.append(sep, DIM).append("tokens today ", DIM).append(tokens(summ.get("tokens_today")), FG)
-            if p.get("blocked"):
-                head.append("\nBLOCKED ", f"bold {RED}").append(p["blocked"], FG).append("   (w answers, u unblocks)", DIM)
-        self.query_one("#head", Static).update(head)
+            head.append(f"\n  no live terminals, last active {ago(seen)} ago", AMBER)
+        if p and p.get("blocked"):
+            head.append("\n  BLOCKED ", f"bold {RED}").append(p["blocked"], FG).append("   (w answers, u unblocks)", DIM)
+        self.query_one("#head", Static).update(head.append("\n"))
 
         notes = self.app.mem["notes"]
         t = self.query_one(DataTable)
         keep = self.rows[t.cursor_row]["key"] if 0 <= t.cursor_row < len(self.rows) else None
-        self.rows = []
+        at = t.cursor_row
         agents = list((live or {}).get("agents", []))
         live_ids = {a["session_id"] for a in agents if a.get("session_id")}
         everywhere = self.app.live_sessions()  # a past session live in another folder's terminal is that live row
@@ -1053,13 +1081,15 @@ class ProjectScreen(Screen):
             if s["id"] not in live_ids and s["id"] in everywhere:
                 agents.append(everywhere[s["id"]])
                 live_ids.add(s["id"])
-        agent = any(harness.get(x.get("harness")) is not harness.CLAUDE for x in [*agents, *(past or [])])
-        if agent != self.agent_col:
-            self.set_columns(agent)
-        t.clear()
+        other = any(harness.get(x.get("harness")) is not harness.CLAUDE for x in [*agents, *(past or [])])
+        main_acc = next((a["email"] for a in self.app.accounts()), None)  # named only when another one
 
-        def add(state, when, who, *rest):
-            t.add_row(state, when, *([who] if agent else []), *rest)
+        def row(key, glyph, title, desc, age, **data):
+            return {"key": key, "glyph": glyph, "title": title, "desc": " · ".join(x for x in desc if x),
+                    "age": age, "letter": "", **data}
+
+        def note(key, text):
+            return {"key": "hdr:" + key, "text": text}
 
         run = self.app.autorun_of(sp)
         if run and not run.get("session_id"):  # started by an older perchd: the newest session active since its start
@@ -1068,88 +1098,118 @@ class ProjectScreen(Screen):
             cands.sort(key=lambda s: (not (s.get("prompt") or "").startswith("You are running unattended"),
                                       -_ts(s["last_activity"])))
             run = {**run, "session_id": cands[0]["id"]} if cands else run
-        if run and run.get("session_id"):
-            what = Text("working", FG).append(f" · started {(run.get('started') or '')[11:16]}", DIM)
-            if run.get("commits"):
-                what.append(f" · {run['commits']} commits", DIM)
-            ps = next((s for s in past or [] if s["id"] == run["session_id"]), None)  # its transcript so far
-            add(Text("● ", BLUE).append("autorun", BLUE), Text("now", DIM), Text("claude", FG), what,
-                Text(tokens(ps["tokens"]), FG) if ps else Text("-", DIM),
-                Text(self.app.acc_label(run["account"])[:4], CYAN) if run.get("account") else Text("-", DIM))
-            self.rows.append({"key": "run:" + run["session_id"], "run": run})
+        alive = []
         for a in agents:
             hn = harness.get(a.get("harness"))
-            what = Text(live_title(a, hn), FG).append(f"  {a['target']}", CYAN)
-            if notes.get(a.get("session_id")):
-                what.append(f"  {notes[a['session_id']]}", DIM)
-            if a.get("turn"):
-                what.append(f"  turn {a['turn']}", DIM)
-            add(Text(f"{LIVE_GLYPH[a['state']]} ", LIVE_COLOR[a["state"]]).append(a["state"], FG),
-                Text("now", DIM), Text(hn.name, FG), what, Text("-", DIM), Text(""))
-            self.rows.append({"key": "live:" + a["target"], "live": a})
+            state = {"waiting": "asks you"}.get(a["state"], a["state"])
+            alive.append(row("live:" + a["target"], HOP_GLYPH[a["state"]], live_title(a, hn),
+                             [hn.name if other else "", state, f"turn {a['turn']}" if a.get("turn") else "",
+                              notes.get(a.get("session_id"))], "now", live=a))
+        if run and run.get("session_id"):
+            ps = next((s for s in past or [] if s["id"] == run["session_id"]), None)  # its transcript so far
+            n = run.get("commits")
+            alive.append(row("run:" + run["session_id"], HOP_GLYPH["working"],
+                             f"autorun: {(ps or {}).get('title') or 'next roadmap item'}",
+                             ["claude" if other else "", "working", f"{n} commit{'s' if n != 1 else ''}" if n else ""],
+                             "now", run=run))
+        older = []
         for s in past or []:
             if s["id"] in live_ids or run and s["id"] == run.get("session_id"):
                 continue
             hn = harness.get(s.get("harness"))
-            what = Text(s.get("title") or s["prompt"], FG)  # the first prompt is in the preview
-            if notes.get(s["id"]):
-                what.append(f"  {notes[s['id']]}", DIM)
-            add(Text("  past", DIM), Text(ago(s["last_activity"]), DIM), Text(hn.name, DIM), what,
-                Text(tokens(s["tokens"]), FG) if "tokens" in hn.caps else Text("-", DIM),
-                Text(self.acc_short(s.get("account")), CYAN if s.get("account") else DIM))
-            self.rows.append({"key": "past:" + s["id"], "past": s})
+            email = self.app.acc_email(host_of(sp["machine"]), s["account"]) if s.get("account") else None
+            acc = self.acc_short(s.get("account")) if s.get("account") and (not email or email != main_acc) else ""
+            used = " ".join(x for x in (tokens(s["tokens"]) if "tokens" in hn.caps else "", acc) if x)
+            older.append(row("past:" + s["id"], (" ", DIM), s.get("title") or s["prompt"],
+                             [hn.name if other else "", notes.get(s["id"]), used], short_ago(s["last_activity"]), past=s))
+
+        rows = [note("live", rule("live", width - 1)), *alive] if alive else []
         if past is None:
-            add(Text("  ...", DIM), "", "", Text("loading past sessions", DIM), "", "")
-        elif not self.rows:
-            add("", "", "", Text("no sessions yet: n starts one", DIM), "", "")
+            rows += [note("past", rule("past", width - 1)), note("loading", Text("     loading past sessions", DIM))]
+        elif older:
+            shown = older if self.show_all else older[:self.PAST_SHOWN]
+            rows += [note("past", rule("past", width - 1)), *shown]
+            if len(older) > self.PAST_SHOWN:
+                rows.append(note("more", Text(f"     {len(older) - len(shown)} more · c shows them" if not self.show_all
+                                              else "     c shows the newest only", DIM)))
+        elif not alive:
+            rows.append(note("empty", Text("     no sessions yet: n starts one", DIM)))
+        if self.why:
+            rows.append(note("why", Text(f"     {self.why}", AMBER)))
+
+        sessions = [i for i, r in enumerate(rows) if not r["key"].startswith("hdr:")]
+        self.letters = dict(zip(self.LETTERS, sessions))
+        for letter, i in self.letters.items():
+            rows[i]["letter"] = letter
+        self.rows = rows
+        keys = [r["key"] for r in rows]
+        target = keys.index(keep) if keep in keys and not keep.startswith("hdr:") else \
+            min(sessions, key=lambda i: abs(i - at), default=0)
+        if rows and sessions:
+            rows[target]["selected"] = True
+        if self.width_ != width - 1:
+            self.width_ = width - 1
+            t.clear(columns=True)
+            t.add_column("", key="mark", width=1)
+            t.add_column("", key="row", width=self.width_ - 1)
+        t.clear()
+        for r in rows:
+            t.add_row(*self.line(r, r.get("selected", False)))
         t.commit()
-        keys = [r["key"] for r in self.rows]
-        if keep in keys:
-            t.move_cursor(row=keys.index(keep))
+        t.move_cursor(row=target)
         self.render_strip(h, p)
+        if run and run.get("session_id"):
+            self.fetch_step(run["session_id"])
         self.show_preview()
-        self.query_one(KeyBar).sync()
+        self.query_one(HopBar).sync()
+
+    @work(exclusive=True, group="step")
+    async def fetch_step(self, sid):
+        """What the run is doing, for the autorun section: the first line of its last reply."""
+        res, _ = await self.app.conversation(self.sp["machine"], sid)
+        if res and self.keep_step(sid, res):
+            self.render_strip(*self.current())
+
+    def keep_step(self, sid, res):
+        last = next((x["t"] for x in reversed(res["items"]) if x["k"] not in ("user", "tools") and x["t"].strip()), "")
+        self.steps[sid] = last.strip().split("\n")[0]
+        return bool(self.steps[sid])
 
     def render_strip(self, h, p):
-        """The autorun strip: state, then (while a run goes) its limits and progress, else the last run.
-
-        One fact per line, continuation lines indented under the first.
-        """
-        t, pad = Text().append(" autorun ", f"bold {MAGENTA}").append(" "), "\n" + " " * 10
+        """The autorun section: state, then (while a run goes) its limits and current step, else the last run."""
+        width = self.app.size.width - 1
         if not p:
-            t.append("off for this project", DIM).append(" · ", DIM).append("m marks it for autorun", DIM)
+            t = rule("autorun", width).append("\n  off for this project · m marks it for autorun", DIM)
             return self.query_one("#strip", Static).update(t)
+        side = f"prio {p['priority']}"
+        if p["total"]:
+            side = f"roadmap {p['done']}/{p['total']} · {side}"
+        t = rule("autorun", width, side).append("\n  ")
         run = self.app.autorun_of(self.sp)
         if not p["enabled"]:
-            t.append("disabled", DIM).append(" · ", DIM).append("e turns it on, r runs it once", DIM)
+            t.append("disabled", DIM).append(" · e turns it on, r runs it once", DIM)
         elif run:
-            t.append_text(state_text("running"))
+            t.append("● ", GREEN).append(f"running {ago(run.get('started')).replace(' ', '')}", FG)
             if "manual" in run:
-                t.append(" · ", DIM).append("by hand" if run["manual"] else "scheduled", FG)
-            t.append(" · ", DIM).append(f"for {ago(run.get('started'))}", DIM)
-            t.append(" · ", DIM).append(f"prio {p['priority']}", DIM)
+                t.append(" · ", DIM).append("by hand" if run["manual"] else "scheduled", DIM)
             lim = {k: v for k, v in (run.get("limits") or {}).items() if k != "manual"}
             if lim:
-                t.append(pad).append_text(limits_text(lim))
-            n, step = run.get("commits"), self.steps.get(run.get("session_id"))
-            if n or step:
-                t.append(pad)
-                if n:
-                    t.append(f"{n} commit{'s' if n != 1 else ''}", FG).append(" · " if step else "", DIM)
-                if step:
-                    t.append("now: ", DIM).append(step, FG_DARK)
+                t.append(" · ", DIM).append_text(limits_text(lim))
+            step = self.steps.get(run.get("session_id"))
+            if step:
+                t.append("\n  now: " + step, DIM)
             return self.query_one("#strip", Static).update(t)
         else:
-            t.append_text(state_text(p["state"])).append(" · ", DIM).append(f"prio {p['priority']}", DIM)
+            t.append_text(state_text(p["state"]))
             if p.get("sync"):
                 t.append(" · ", DIM).append(p["sync"], AMBER)
             d = self.app.data[h]["status"].get("decision", {})
             t.append(" · next: ", DIM).append(d.get("reason", "-") if d.get("project") in (None, p["name"]) else
-                                             f"{d.get('project')} first", FG)
+                                             f"{d.get('project')} first", DIM)
         lr = p.get("last_run")
         if lr:
             why = core.end_reason(lr)
-            t.append(pad).append("last run ", DIM).append(f"{ago(lr['end'])} ago: ", DIM)
+            t.append("\n  last run ", DIM).append(f"{ago(lr['end'])} ago: ", DIM)
             t.append(why, TEAL if why == "finished" else AMBER)
             if (lr.get("summary") or "").strip():
                 t.append(" · ", DIM).append(lr["summary"].replace("\n", " "), DIM)
@@ -1157,22 +1217,35 @@ class ProjectScreen(Screen):
 
     def selected(self):
         t = self.query_one(DataTable)
-        return self.rows[t.cursor_row] if 0 <= t.cursor_row < len(self.rows) else None
+        i = t.cursor_row
+        return self.rows[i] if 0 <= i < len(self.rows) and not self.is_hdr(i) else None
 
     def on_data_table_row_highlighted(self, ev):
+        i = self.query_one(DataTable).cursor_row  # not the event's: a redraw passes through row 0
+        if 0 <= i < len(self.rows) and self.is_hdr(i):  # a click or Home/End on a rule: the next session
+            ahead = [j for j in range(len(self.rows)) if not self.is_hdr(j)]
+            if ahead:
+                down = i > self.last_row
+                pick = next((j for j in (ahead if down else ahead[::-1]) if (j > i) == down), ahead[0 if not down else -1])
+                return self.query_one(DataTable).move_cursor(row=pick)
+        self.last_row = i
+        self.mark_cursor()
         self.show_preview()
-        self.query_one(KeyBar).sync()
+        self.query_one(HopBar).sync()
+
+    def conv_rule(self, name, right=""):
+        self.query_one("#convrule", Static).update(rule(name, self.app.size.width - 1, right))
 
     def show_preview(self):
         r = self.selected()
         box = self.query_one("#previewtext", Static)
         pv = self.query_one("#preview")
         if not r:
-            pv.border_title = "preview"
+            self.conv_rule("conversation")
             return box.update(Text("select a session", DIM))
         raw = "live" in r and (self.raw or not self.has_conversation(r))
         if "past" in r and "transcript" not in row_harness(r).caps:  # no transcript to read: what the row knows
-            pv.border_title = f"{row_harness(r).label} session {r['past']['id'][:8]}  ·  your prompts"
+            self.conv_rule("your prompts", f"{row_harness(r).label} session {r['past']['id'][:8]}")
             return box.update(prompts_text(r["past"]))
         key = (r["key"], raw)
         if key in self.previews:
@@ -1181,13 +1254,13 @@ class ProjectScreen(Screen):
         else:
             box.update(Text("loading...", DIM))
         if "run" in r:
-            pv.border_title = f"autorun conversation {r['run']['session_id'][:8]}  ·  refreshes with the hub"
+            self.conv_rule("conversation", f"autorun {r['run']['session_id'][:8]} · refreshes with the hub")
         elif "live" in r:
-            pv.border_title = ("live: terminal screen" if raw else "live: conversation") + \
-                (f"  ·  v {'conversation' if raw else 'screen'}" if self.has_conversation(r) else "")
+            self.conv_rule("screen" if raw else "conversation",
+                           f"v {'conversation' if raw else 'screen'}" if self.has_conversation(r) else "")
         else:
-            pv.border_title = (f"transcript {r['past']['id'][:8]}  ·  {tokens(r['past']['tokens'])} tokens, "
-                               f"{tokens(r['past']['cache_read'])} cache reads, {r['past']['messages']} replies")
+            self.conv_rule("conversation", f"{r['past']['id'][:8]} · {tokens(r['past']['tokens'])} tokens, "
+                           f"{tokens(r['past']['cache_read'])} cache reads, {r['past']['messages']} replies")
         self.fetch_preview(r, raw)
 
     def has_conversation(self, r):
@@ -1199,7 +1272,7 @@ class ProjectScreen(Screen):
         if r and "live" in r and self.has_conversation(r):
             self.raw = not self.raw
             self.show_preview()
-            self.query_one(KeyBar).sync()
+            self.query_one(HopBar).sync()
 
     def action_page(self, d):
         pv = self.query_one("#preview")
@@ -1218,9 +1291,7 @@ class ProjectScreen(Screen):
                 if not res and "live" in r and "not found" in err:  # a new session writes its transcript later
                     text = await self.app.backend.read(r["live"]["target"], 20)
                     out = Text(text.rstrip() or "(empty)")
-                elif res and "run" in r:  # the run's current step: first line of its last reply
-                    last = next((x["t"] for x in reversed(res["items"]) if x["k"] not in ("user", "tools") and x["t"].strip()), "")
-                    self.steps[r["run"]["session_id"]] = last.strip().split("\n")[0]
+                elif res and "run" in r and self.keep_step(r["run"]["session_id"], res):
                     self.render_strip(*self.current())
                 if res or "live" not in r or "not found" not in err:
                     out = (conv_text(res["items"], plain) if res else
@@ -1629,11 +1700,13 @@ class AutorunApp(App):
     DataTable > .datatable--hover { background: $tn-bg; }
     DataTable > .datatable--header-hover { background: $tn-bg; }
     DataTable > .datatable--fixed { background: $tn-bg; }
-    #head { height: auto; padding: 0 1; background: $tn-bg; }
-    #sessions { height: 2fr; }
-    #preview { height: 3fr; border: round $tn-border; padding: 0 1; background: $tn-bg;
-        border-title-color: $tn-blue; }
-    #strip { height: auto; max-height: 3; background: $tn-bg-dark; text-wrap: nowrap; text-overflow: ellipsis; }
+    #head { height: auto; background: $tn-bg; }
+    #sessions, #sessions:focus { height: auto; max-height: 40%; border: none; scrollbar-size-horizontal: 0; }
+    #sessions > .datatable--cursor, #sessions:focus > .datatable--cursor { background: $tn-bg; }
+    #convrule { height: 2; padding-top: 1; background: $tn-bg; }
+    #preview { height: 1fr; padding: 0 2; background: $tn-bg; scrollbar-size-vertical: 1; }
+    #strip { height: auto; max-height: 5; padding-top: 1; background: $tn-bg; text-wrap: nowrap;
+        text-overflow: ellipsis; margin-bottom: 1; }
     #hint { height: 1; }
     LogScreen, InputScreen, AnswerScreen, PickHostScreen, FolderPicker { align: center middle; }
     #picker { width: 90; height: 24; }
@@ -1659,10 +1732,9 @@ class AutorunApp(App):
     Toast.-warning { border-left: outer $tn-yellow; }
     Toast.-error { border-left: outer $tn-red; }
     Toast .toast--title { color: $tn-fg-dark; }
-    #budgets { height: auto; background: $tn-bg; }
-    BudgetPanel { border: round $tn-border; padding: 1 1; width: 1fr; height: 14; background: $tn-bg;
-        border-title-color: $tn-blue; border-title-style: none; }
-    BudgetPanel:focus { border: round $tn-blue; }
+    #budgethead { height: 3; padding: 1 0 0 0; background: $tn-bg; }
+    #budgets { height: 1fr; background: $tn-bg; scrollbar-size-vertical: 1; }
+    BudgetPanel { height: auto; margin-bottom: 1; background: $tn-bg; }
     """
 
     HIDDEN_REFRESH = 120  # s between background refreshes while the resident hub is hidden
