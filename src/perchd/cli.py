@@ -60,6 +60,8 @@ def cmd_set(args):
         cfg["projects"][a[1]][a[2]] = account_email(cfg, str(v)) if a[2] == "account" else v
     elif len(a) == 2:
         v = core.parse_value(a[1])
+        if a[0] == "max_parallel_runs" and (type(v) is not int or not 1 <= v <= core.MAX_PARALLEL):
+            sys.exit(f"max_parallel_runs must be a whole number, 1 to {core.MAX_PARALLEL}")
         if a[0] == "allowance_curve" and not core.valid_curve(v):
             sys.exit("allowance_curve must be a list of 7 numbers, 0 or more, e.g. '[5,5,5,5,5,25,50]'")
         cfg[a[0]] = v
@@ -107,6 +109,10 @@ def format_show(d):
             out.append(f"  usage 7d {lim['d7']}% of {lim['allowed']}% allowed, 5h {lim['h5']}% (limits {lim['max_5h']}/{lim['max_7d']}%)")
         if r.get("commits"):
             out.append(f"  {r['commits']} commits, last: {r['last']}")
+        agents = (r.get("activity") or {}).get("agents")
+        if agents:
+            n = sum(a["state"] == "running" for a in agents)
+            out.append(f"  agents: {n} running, {len(agents) - n} done")
         if r.get("step"):
             out.append("  now:\n" + _indent(r["step"]))
     last = d["last_run"]
@@ -114,7 +120,8 @@ def format_show(d):
         out.append(f"last run {last['start']} to {last['end']} ({_dur(last['start'], last['end'])}),"
                    f" exit {last['exit']}: {last['end_reason']}"
                    + ("  by hand" if last.get("manual") else ""))
-        out.append(f"  account {last['account']}  7d {last.get('d7_before')}% -> {last.get('d7_after')}%"
+        shared = f" (shared with {', '.join(last['parallel'])})" if last.get("parallel") else ""
+        out.append(f"  account {last['account']}  7d {last.get('d7_before')}% -> {last.get('d7_after')}%{shared}"
                    + (f"  sync: {last['sync']}" if last.get("sync") else ""))
         if last.get("note"):
             out.append(f"  note: {last['note']}")
@@ -405,6 +412,8 @@ def main():
     t.add_argument("--dry-run", action="store_true")
     t.add_argument("--project", help=argparse.SUPPRESS)
     t.add_argument("--note", help=argparse.SUPPRESS)
+    t.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)  # the run of a timer tick
+    t.add_argument("--sync", help=argparse.SUPPRESS)
     st = sub.add_parser("status")
     st.add_argument("--json", action="store_true")
     st.add_argument("--as", dest="as_", metavar="HOST", help="the name the caller uses for this machine")
@@ -498,8 +507,8 @@ def main():
                      help="resident in its own foot window: q and Enter after acting park it in special:perchd")
     tui.add_argument("--park", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("stop", help="end the resident hub (terminals labelled perchd.hub=1)")
-    sr = sub.add_parser("stop-run", help="stop the running autorun run (its record says \"stopped by hand\")")
-    sr.add_argument("name", nargs="?", help="only if this project is the one running")
+    sr = sub.add_parser("stop-run", help="stop a running autorun run (its record says \"stopped by hand\")")
+    sr.add_argument("name", nargs="?", help="the project whose run stops (needed when several are running)")
     args = ap.parse_args()
     if args.cmd is None:
         args.cmd = "tui"
@@ -517,13 +526,17 @@ def main():
         print(f"perchd: moved {m}", file=sys.stderr)
 
     if args.cmd == "tick":
-        core.tick(args.dry_run, args.project, ignore_window=bool(args.project), note=args.note or "")
+        core.tick(args.dry_run, args.project, ignore_window=bool(args.project) and not args.scheduled,
+                  note=args.note or "", scheduled=args.scheduled, sync=args.sync or "", detach=not args.project)
     elif args.cmd == "status":
         s = core.status(args.as_)
         if args.json:
             print(json.dumps(s))
         else:
             print(f"{s['host']}: {s['decision']['reason']}")
+            for r in s["runs"]:
+                how = "" if "manual" not in r else " (by hand)" if r["manual"] else " (scheduled)"
+                print(f"  running {r.get('project')} since {r.get('started', '?')}{how}")
             for p in s["projects"]:
                 print(f"  {p['name']:20} {p['state']:10} {p['done']}/{p['total']} prio {p['priority']}"
                       + (f"  {p['sync']}" if p.get("sync") else "")
@@ -648,6 +661,9 @@ def main():
 
         run(popup=args.popup, client=args.client, resident=args.resident, window=args.window, park=args.park)
     elif args.cmd == "stop-run":
-        print(core.stop_run(args.name))
+        try:
+            print(core.stop_run(args.name))
+        except ValueError as e:
+            sys.exit(str(e))
     elif args.cmd == "stop":
         cmd_stop()

@@ -10,6 +10,7 @@ ONE time zone, config `timezone` (default: this machine's zone), on every host:
 servers often run in UTC, so set it in each host's config. Stored times are ISO with their offset.
 """
 
+import contextlib
 import fcntl
 import json
 import os
@@ -17,11 +18,13 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import tomllib
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
 import tomli_w
@@ -30,7 +33,7 @@ DEFAULTS = {
     "start_time": "17:00", "end_time": "07:00", "allowance_curve": [5, 5, 5, 5, 5, 25, 50],
     "max_5h_pct": 80.0, "max_7d_pct": 95.0, "max_minutes": 0, "paused": False,
     "claude_cmd": "claude", "cswap_cmd": "cswap", "timezone": "",
-    "inbox": [], "agy_cmd": "agy", "agy_enabled": True,
+    "inbox": [], "agy_cmd": "agy", "agy_enabled": True, "max_parallel_runs": 2,
 }
 # Defaults of the old `autorun` releases; a migrated config keeps them unless it set its own.
 LEGACY_DEFAULTS = {"timezone": "Europe/Ljubljana", "inbox": ["~/assistant"]}
@@ -64,6 +67,8 @@ DONE_FILE = ".perchd/DONE"
 BLOCKED_FILES = (".perchd/BLOCKED", ".autorun/BLOCKED")
 CACHE_S = 60
 WATCH_S = 300  # the watchdog checks usage this often during a run
+PARALLEL_WATCH_S = 120  # and this often while more than one run is going
+MAX_PARALLEL = 5  # the largest max_parallel_runs that `set` and the hub accept
 RESET_MARGIN_S = 900  # no run starts this close to an account's weekly reset
 BOX = re.compile(r"^\s*[-*] \[([ xX])\]", re.M)
 
@@ -108,6 +113,21 @@ def state(*parts):
     d = dirs()[1]
     d.mkdir(parents=True, exist_ok=True)
     return d.joinpath(*parts)
+
+
+@contextlib.contextmanager
+def _flock(name):
+    """Hold the exclusive lock of state file `name` (waits for it)."""
+    with open(state(name), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def _write(path, text):
+    """Write `text` to `path` atomically: a reader never sees half a file."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 
 
 def load_config():
@@ -258,7 +278,7 @@ def sample(cfg, force=False):
             "alias": a.get("alias", ""), "disabled": bool(a.get("disabled")),
             "usage_status": a.get("usageStatus", "?"),
         }
-    cache.write_text(json.dumps(accs))
+    _write(cache, json.dumps(accs))
     append(state("usage.jsonl"), {"ts": now(cfg).isoformat(timespec="seconds"),
                                    "acc": {n: {k: v[k] for k in ("h5", "d7", "d7_reset")}
                                            for n, v in accs.items()}})
@@ -418,16 +438,18 @@ def finished(proj):
 
 def take_done(proj):
     """After a run: move .perchd/DONE into the state, or forget an older one. A blocked project is not done."""
-    f, d = Path(proj["path"]) / DONE_FILE, _finished()
-    old = d.pop(proj["path"], None)
+    f = Path(proj["path"]) / DONE_FILE
     text = f.read_text().strip() or "nothing left to do" if f.exists() else None
     f.unlink(missing_ok=True)
-    if text and not blocked(proj):
-        d[proj["path"]] = {"text": text, "at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                           "mark": _plan_mark(proj)}
-    elif old is None:
-        return
-    state("finished.json").write_text(json.dumps(d))
+    with _flock("finished.lock"):
+        d = _finished()
+        old = d.pop(proj["path"], None)
+        if text and not blocked(proj):
+            d[proj["path"]] = {"text": text, "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                               "mark": _plan_mark(proj)}
+        elif old is None:
+            return
+        _write(state("finished.json"), json.dumps(d))
 
 
 def needs_sync():
@@ -440,13 +462,14 @@ def needs_sync():
 
 def mark_sync(name, reason=None):
     """Record why `name` needs a sync (`reason`), or clear its mark (None)."""
-    d = needs_sync()
-    if reason is None:
-        if d.pop(name, None) is None:
-            return
-    else:
-        d[name] = {"reason": reason, "at": datetime.now().astimezone().isoformat(timespec="seconds")}
-    state("needs_sync.json").write_text(json.dumps(d))
+    with _flock("needs_sync.lock"):
+        d = needs_sync()
+        if reason is None:
+            if d.pop(name, None) is None:
+                return
+        else:
+            d[name] = {"reason": reason, "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+        _write(state("needs_sync.json"), json.dumps(d))
 
 
 def unblock(name):
@@ -500,17 +523,66 @@ def runs(project=None, day=None):
             if (project is None or r["project"] == project) and (day is None or day_of(r["start"]) == day)]
 
 
-def running():
-    """Return the current run record if the run lock is held, else None."""
-    lock = state("run.lock")
+def _run_file(name, ext):
+    """state/runs/<project><ext>: the lock, record (.json) and stop request (.stop) of a project's run."""
+    d = state("runs")
+    d.mkdir(exist_ok=True)
+    return d / (quote(name, safe="") + ext)
+
+
+def _held(lock):
+    """True if another open file holds the lock of `lock`."""
     with open(lock, "a") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(f, fcntl.LOCK_UN)
-            return None
         except BlockingIOError:
-            p = state("running.json")
-            return json.loads(p.read_text()) if p.exists() else {"project": "?"}
+            return True
+    return False
+
+
+def _read_record(path, name):
+    """The run record in `path`, or {"project": name} when there is none to read."""
+    try:
+        return {"project": name, **json.loads(path.read_text())}
+    except (OSError, ValueError, TypeError):
+        return {"project": name}
+
+
+def _runs():
+    """`runs_now` for a caller that holds runs.lock."""
+    out = []
+    if _held(state("run.lock")):  # a run started by an older perchd: one lock and record for the machine
+        out.append({**_read_record(state("running.json"), "?"), "legacy": True})
+    d = state("runs")
+    out += [_read_record(f.with_suffix(".json"), unquote(f.stem)) for f in sorted(d.glob("*.lock")) if _held(f)]
+    return sorted(out, key=lambda r: r.get("started") or "")
+
+
+def runs_now():
+    """The records of the runs going on this machine, oldest first."""
+    with _flock("runs.lock"):  # probing a lock takes it for a moment: never while a run is being admitted
+        return _runs()
+
+
+def running():
+    """The oldest going run's record, or None."""
+    return next(iter(runs_now()), None)
+
+
+def max_runs(cfg):
+    """How many runs may go at once on this machine (config `max_parallel_runs`, at least 1)."""
+    n = cfg.get("max_parallel_runs")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else DEFAULTS["max_parallel_runs"]
+
+
+def refusal(cfg, going, name=None):
+    """Why no run (of project `name`, if given) may start next to the `going` ones, or None."""
+    names = [str(r.get("project")) for r in going]
+    if name in names:
+        return f"already running {name}"
+    if len(names) >= max_runs(cfg):
+        return f"running: {', '.join(names)} (max_parallel_runs = {max_runs(cfg)})"
+    return None
 
 
 # ---------------------------------------------------------------- decisions
@@ -655,12 +727,18 @@ def ranked_projects(cfg, today, exclude=()):
     return [c[2] for c in sorted(cands)]
 
 
-def decide(cfg, accs, now, only=None, ignore_window=False, exclude=()):
-    """Return (account_info or None, project or None, reason) for a tick now; `exclude` names are skipped."""
+def decide(cfg, accs, now, only=None, ignore_window=False, exclude=(), scheduled=False):
+    """Return (account_info or None, project or None, reason) for a tick now; `exclude` names are skipped.
+
+    Running projects are skipped. `scheduled` with `only`: the timer picked that
+    project, so it must still be ready, as when it picks one itself.
+    """
     if cfg["paused"]:
         return None, None, "paused"
-    if (r := running()):
-        return None, None, f"already running {r.get('project')}"
+    going = runs_now()
+    if why := refusal(cfg, going, only):
+        return None, None, why
+    exclude = {*exclude, *(r.get("project") for r in going)}
     inside, wait = window(cfg, now)
     if not inside and not ignore_window:
         return None, None, f"outside window, starts {cfg['start_time']} (in {wait // 60}h {wait % 60}m)"
@@ -670,7 +748,8 @@ def decide(cfg, accs, now, only=None, ignore_window=False, exclude=()):
     if only:
         p = cfg["projects"].get(only)
         st = project_state(p) if p else "unknown"
-        if st not in ("ready", "paused", "off") and not (st == "done" and finished(p)):
+        ok = st == "ready" if scheduled else st in ("ready", "paused", "off") or st == "done" and finished(p)
+        if not ok:
             return None, None, f"project {only} is {st}"
         names = [only] * (only not in exclude)
     else:
@@ -744,19 +823,30 @@ def stop_reason(cfg, email, acc, a, manual=False):
 
 
 def stop_run(name=None, wait=90):
-    """Ask the running run (of project `name`, if given) to stop; wait until it has ended. Returns a message."""
-    run = running()
-    if not run:
+    """Ask a going run (of project `name`; else the only one) to stop; wait until it has ended. Returns a message.
+
+    Raises ValueError when several runs are going and no name is given.
+    """
+    going = runs_now()
+    if not going:
         return "no run is going"
-    if name and run.get("project") != name:
-        return f"the running run is {run.get('project')}, not {name}"
-    state("stop_request").write_text(now(load_config()).isoformat(timespec="seconds"))
+    names = [str(r.get("project")) for r in going]
+    if not name and len(going) > 1:
+        raise ValueError(f"running: {', '.join(names)}; give a project name")
+    run = next((r for r in going if not name or r.get("project") == name), None)
+    if not run:
+        return (f"the running run is {names[0]}, not {name}" if len(names) == 1
+                else f"{name} is not running; running: {', '.join(names)}")
+    name = run.get("project")
+    # an older perchd's run watches the machine-wide file
+    stop = state("stop_request") if run.get("legacy") else _run_file(name, ".stop")
+    stop.write_text(now(load_config()).isoformat(timespec="seconds"))
     end = time.monotonic() + wait
     while time.monotonic() < end:
-        if not running():
-            return f"stopped {run.get('project')}"
+        if all(r.get("project") != name for r in runs_now()):
+            return f"stopped {name}"
         time.sleep(1)
-    return f"asked {run.get('project')} to stop; it has not ended yet (an older perchd checks only every {WATCH_S // 60} min)"
+    return f"asked {name} to stop; it has not ended yet (an older perchd checks only every {WATCH_S // 60} min)"
 
 
 def end_reason(rec):
@@ -816,44 +906,64 @@ def _kill(proc, grace=30):
 
 
 def run_project(cfg, acc, name, manual=False, sync="", note=""):
-    """Run one session for `name` as account `acc` under the lock; record it.
+    """Run one session for `name` as account `acc` under the project's lock; record it.
 
-    Every WATCH_S seconds a watchdog samples usage and stops the run (`stopped`
+    Refused (None) when the project already runs or `max_parallel_runs` runs are going.
+    Every WATCH_S seconds (PARALLEL_WATCH_S while other runs go) a watchdog samples usage and stops the run (`stopped`
     in the record) when `stop_reason` gives a reason. `note` is a one-off
     instruction for this run, put before the prompt and kept in the record;
     the answer stored for `name` (`store_note`) goes in first, once the run has the lock.
     """
-    lockf = open(state("run.lock"), "a")
-    try:
+    with _flock("runs.lock"):  # check and take in one step: two starts cannot both pass
+        if why := refusal(cfg, _runs(), name):
+            return print(why)
+        lockf = open(_run_file(name, ".lock"), "a")
         fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return print("already running")
-    stored = take_note(name)  # an answer written from now on stays for the run after this one
-    started = []
+        _run_file(name, ".stop").unlink(missing_ok=True)
+        _write(_run_file(name, ".json"), json.dumps({"project": name, "started": now(cfg).isoformat(timespec="seconds")}))
+    stored, started = "", []
     try:
-        return _run_locked(cfg, acc, name, manual, sync, "\n\n".join(filter(None, [stored, note])), lockf, started)
+        stored = take_note(name)  # an answer written from now on stays for the run after this one
+        return _run_locked(cfg, acc, name, manual, sync, "\n\n".join(filter(None, [stored, note])), started)
     except BaseException:
         if stored and not started:  # claude did not start: keep the answer
             store_note(name, stored)
         raise
+    finally:
+        lockf.close()
 
 
-def _run_locked(cfg, acc, name, manual, sync, note, lockf, started):
+def _note_parallel(name, record):
+    """Under runs.lock: put the other going projects into `record`, and `name` into their records."""
+    others = [r for r in _runs() if r.get("project") != name]
+    record["parallel"] = sorted({*record.get("parallel", []), *(str(r.get("project")) for r in others)})
+    for r in others:
+        if not r.get("legacy"):  # an older perchd writes its record from memory
+            _write(_run_file(r["project"], ".json"),
+                   json.dumps({**r, "parallel": sorted({*r.get("parallel", []), name})}))
+    return record
+
+
+def _run_locked(cfg, acc, name, manual, sync, note, started):
     """The part of `run_project` after the lock and the stored answer are taken; `started` gets an item once claude runs."""
     p, num, email = cfg["projects"][name], acc["number"], acc["email"]  # the cswap number only for `cswap run`
-    state("stop_request").unlink(missing_ok=True)
+    stop, record = _run_file(name, ".stop"), _run_file(name, ".json")
     start = now(cfg)
     sid = str(uuid.uuid4())  # known up front, so the hub can show the run's conversation while it works
-    state("running.json").write_text(json.dumps(
-        {"project": name, "account": email, "started": start.isoformat(timespec="seconds"),
-         "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual, "sync": sync, "note": note}))
+    with _flock("runs.lock"):
+        _write(record, json.dumps(_note_parallel(name, {
+            **_read_record(record, name), "account": email, "started": start.isoformat(timespec="seconds"),
+            "host": cfg.get("host_name"), "pid": os.getpid(), "session_id": sid, "manual": manual, "sync": sync,
+            "note": note})))
     ensure_path(cfg, full=True)
     env = dict(os.environ)
     if cfg["claude_cmd"] != "claude":  # cswap execs `claude` from PATH: shim it
         shim = state("shim")
         shim.mkdir(exist_ok=True)
-        (shim / "claude").unlink(missing_ok=True)
-        (shim / "claude").symlink_to(Path(shutil.which(cfg["claude_cmd"]) or cfg["claude_cmd"]).resolve())
+        link = shim / f".claude.{os.getpid()}"
+        link.unlink(missing_ok=True)
+        link.symlink_to(Path(shutil.which(cfg["claude_cmd"]) or cfg["claude_cmd"]).resolve())
+        os.replace(link, shim / "claude")  # another run uses the shim too: never without it
         env["PATH"] = f"{shim}:{env['PATH']}"
     prompt = ((p.get("prompt") or cfg.get("prompt") or DEFAULT_PROMPT).replace("{roadmap}", p["roadmap"])
               + "\n\n" + SHARED_RULE + "\n\n" + DONE_RULE)
@@ -868,20 +978,20 @@ def _run_locked(cfg, acc, name, manual, sync, note, lockf, started):
         proc = subprocess.Popen(cmd, cwd=p["path"], env=env, stdout=out, stderr=err, start_new_session=True)
         started.append(proc)
         stopped, checked = None, time.monotonic()
-        while True:  # every few seconds a stop request (stop-run), every WATCH_S the usage
+        while True:  # every few seconds a stop request (stop-run), every WATCH_S or PARALLEL_WATCH_S the usage
             try:
                 code = proc.wait(timeout=5)
                 break
             except subprocess.TimeoutExpired:
-                if state("stop_request").exists():
+                waited = time.monotonic() - checked
+                if stop.exists():
                     stopped = "stopped by hand"
-                elif time.monotonic() - checked >= WATCH_S:
+                elif waited >= WATCH_S or waited >= PARALLEL_WATCH_S and len(runs_now()) > 1:
                     checked = time.monotonic()
                     stopped = stop_reason(cfg, email, acc, sample(cfg, force=True).get(email), manual)
                 if stopped:
                     code = _kill(proc)
                     break
-    state("stop_request").unlink(missing_ok=True)
     after = sample(cfg, force=True).get(email, {})
     res = _parse_result(log.read_text())
     take_done(p)
@@ -892,21 +1002,58 @@ def _run_locked(cfg, acc, name, manual, sync, note, lockf, started):
            "cost": res.get("total_cost_usd", res.get("cost_usd")), "log": str(log),
            "session_id": res.get("session_id") or sid, "stopped": stopped,
            "manual": manual, "blocked": blocked(p), "sync": sync, "note": note}
-    append(state("runs.jsonl"), rec)
-    state("running.json").unlink(missing_ok=True)
-    lockf.close()
+    with _flock("runs.lock"):
+        rec["parallel"] = _note_parallel(name, _read_record(record, name))["parallel"]
+        append(state("runs.jsonl"), rec)
+        stop.unlink(missing_ok=True)
+        record.unlink(missing_ok=True)
     return rec
 
 
-def tick(dry_run=False, only=None, ignore_window=False, note=""):
-    """Sample usage, decide, and (unless dry_run) run one session; `note` goes to that run only."""
+def start_detached(name, sync=""):
+    """Run `tick --project NAME --scheduled` in its own transient user unit; False when that fails.
+
+    The timer's service is oneshot: it would block the next tick until the run ends,
+    and systemd kills whatever a service leaves behind.
+    """
+    exe = shutil.which("systemd-run")
+    if not exe:
+        return False
+    unit = f"perchd-run-{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}-{datetime.now():%Y%m%d%H%M%S}"
+    env = [f"--setenv={k}={os.environ[k]}" for k in ("PERCHD_HOME", "AUTORUN_HOME") if os.environ.get(k)]
+    cmd = [exe, "--user", "--collect", "--unit", unit, *env, sys.executable, "-m", "perchd", "tick",
+           "--project", name, "--scheduled", *(["--sync", sync] if sync else [])]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"systemd-run failed: {e}")
+        return False
+    if r.returncode:
+        print(f"systemd-run failed: {r.stderr.strip()}")
+        return False
+    print(f"started {name} in unit {unit}")
+    return True
+
+
+def tick(dry_run=False, only=None, ignore_window=False, note="", scheduled=False, sync="", detach=False):
+    """Sample usage, decide, and (unless dry_run) run one session; `note` goes to that run only.
+
+    Parameters
+    ----------
+    scheduled : bool
+        `only` was picked by a timer tick: it must still be ready.
+    sync : str
+        The sync note of that tick, kept when this one has nothing to add.
+    detach : bool
+        The timer's tick: with `max_parallel_runs` above 1 the run gets its own unit.
+    """
     cfg = load_config()
     accs = sample(cfg, force=True)
     if migrate(cfg, accs):
         save_config(cfg)
     skip = set()
     while True:  # a project that needs a sync is marked and skipped; try the next one
-        acc, proj, why = decide(cfg, accs, now(cfg), only, ignore_window, skip)
+        acc, proj, why = decide(cfg, accs, now(cfg), only, ignore_window, skip, scheduled)
         print(("[dry-run] " if dry_run else "") + why)
         if not proj or dry_run:
             return
@@ -917,6 +1064,9 @@ def tick(dry_run=False, only=None, ignore_window=False, note=""):
         mark_sync(proj, sync_note)
         print(f"{proj}: {sync_note}")
         skip.add(proj)
+    sync_note = sync_note or sync
+    if detach and max_runs(cfg) > 1 and start_detached(proj, sync_note):
+        return
     rec = run_project(cfg, acc, proj, manual=ignore_window, sync=sync_note, note=note)
     print(json.dumps(rec, indent=1) if rec else "")
 
@@ -934,16 +1084,16 @@ def status(host=None):
     if migrate(cfg, accs):
         save_config(cfg)
     samples, day = today_samples(t), t.date().isoformat()
-    run = running()
-    if run and run.get("project") in cfg["projects"]:
-        run = {**run, "limits": run_limits(cfg, run, accs.get(run.get("account")), t),
-               **run_progress(cfg["projects"][run["project"]]["path"], run.get("started") or "")}
+    going = [{**r, "limits": run_limits(cfg, r, accs.get(r.get("account")), t),
+              **run_progress(cfg["projects"][r["project"]]["path"], r.get("started") or "")}
+             if r.get("project") in cfg["projects"] else r for r in runs_now()]
+    busy = {r.get("project") for r in going}
     projects, sync = [], needs_sync()
     for n, p in cfg["projects"].items():
         rt = runs(n, day)
         last = (runs(n) or [None])[-1]
         st = project_state(p)
-        if run and run.get("project") == n:
+        if n in busy:
             st = "running"
         elif st == "ready" and n in sync:
             st = "needs sync"
@@ -963,7 +1113,7 @@ def status(host=None):
             "window": {"inside": window(cfg, t)[0], "opens_in_min": window(cfg, t)[1]},
             "accounts": account_info(cfg, accs, samples, t.date(), t), "projects": projects,
             "budget": budget(cfg, accs, t.date()),
-            "running": run, "decision": {"project": proj, "reason": why}, "harnesses": harness.info(cfg),
+            "running": going[0] if going else None, "runs": going, "decision": {"project": proj, "reason": why}, "harnesses": harness.info(cfg),
             "samples": [{"ts": s["ts"], **{n: a["d7"] for n, a in s["acc"].items()}} for s in samples]}
 
 
@@ -981,21 +1131,116 @@ def current_step(sid, lines=3):
     return ""
 
 
+def _records(path, size):
+    """(message records in the last `size` bytes of a transcript, whether that was the whole file)."""
+    with open(path, "rb") as f:
+        start = max(0, f.seek(0, os.SEEK_END) - size)
+        f.seek(start)
+        lines = f.read().split(b"\n")
+    out = []
+    for raw in lines[1 if start else 0:]:  # a tail starts inside a line
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("type") in ("user", "assistant") and isinstance(d.get("message"), dict):
+            out.append(d)
+    return out, not start
+
+
+def _last_tool(records):
+    """{"tool", "detail", "at"} of the newest tool_use in `records`, or {}."""
+    for d in reversed(records):
+        content = d["message"].get("content")
+        if d["type"] != "assistant" or not isinstance(content, list):
+            continue
+        for c in reversed(content):
+            if isinstance(c, dict) and c.get("type") == "tool_use":
+                args = c.get("input") if isinstance(c.get("input"), dict) else {}
+                keys = ("command", "file_path", "notebook_path", "description", "pattern", "query", "url", "skill")
+                detail = next((str(args[k]) for k in keys if args.get(k)), "")
+                if d.get("cwd"):
+                    detail = detail.removeprefix(f"{d['cwd']}/")
+                detail = "".join(ch for ch in " ".join(detail.split()) if ch.isprintable())
+                detail = re.sub(r"^cd \S+\s*(;|&&)?\s*", "", detail) or detail  # the run's own folder adds nothing
+                return {"tool": str(c.get("name") or ""), "detail": detail[:200], "at": _stamp(d)}
+    return {}
+
+
+def _stamp(record):
+    """A record's ISO timestamp, or '' when missing or garbled."""
+    try:
+        datetime.fromisoformat(record["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    return record["timestamp"]
+
+
+def _tail_tool(path):
+    """(records, last tool) from the end of a transcript; reads more only when the tail has no tool call."""
+    for size in (64 << 10, 1 << 20):  # one record (a written file, a pasted image) can exceed the first tail
+        records, whole = _records(path, size)
+        tool = _last_tool(records)
+        if tool or whole:
+            break
+    return records, tool
+
+
+def run_activity(sid):
+    """What session `sid` and its subagents did last, from their transcripts.
+
+    Returns
+    -------
+    dict
+        ``{"agents": [{"desc", "model", "state", "tool", "detail", "at"}], "main": {"tool", "detail", "at"}}``,
+        agents newest first, state "running" or "done"; empty where nothing can be read.
+    """
+    from perchd import sessions
+
+    out = {"agents": [], "main": {}}
+    try:
+        files = sessions.find_transcript(sid)
+    except (OSError, ValueError):
+        return out
+    for f in files[:1]:
+        try:
+            out["main"] = _tail_tool(f)[1]
+        except OSError:
+            pass
+        for a in (f.parent / sid / "subagents").glob("agent-*.jsonl"):
+            try:
+                meta = json.loads(a.with_suffix(".meta.json").read_text())
+                records, tool = _tail_tool(a)
+                if not records or not isinstance(meta, dict):
+                    continue
+            except (OSError, ValueError):
+                continue
+            last = records[-1]
+            done = last["type"] == "assistant" and last["message"].get("stop_reason") == "end_turn"
+            out["agents"].append({"desc": str(meta.get("description") or meta.get("agentType") or ""),
+                                  "model": str(meta.get("model") or last["message"].get("model") or ""),
+                                  "state": "done" if done else "running", "tool": tool.get("tool", ""),
+                                  "detail": tool.get("detail", ""), "at": _stamp(last)})
+    out["agents"].sort(key=lambda a: a["at"], reverse=True)
+    return out
+
+
 def show(name):
     """Everything this machine knows about project `name`, as one dict (raises KeyError when unknown)."""
     cfg = load_config()
     p = cfg["projects"][name]
     t = now(cfg)
-    run = running()
+    run = next((r for r in runs_now() if r.get("project") == name), None)
     done, total = progress(p)
     st, sync = project_state(p), needs_sync()
     cur = None
-    if run and run.get("project") == name:
+    if run:
         st = "running"
         accs = sample(cfg)
         cur = {**run, "limits": run_limits(cfg, run, accs.get(run.get("account")), t),
                **run_progress(p["path"], run.get("started") or ""),
-               "step": current_step(run["session_id"]) if run.get("session_id") else ""}
+               "step": current_step(run["session_id"]) if run.get("session_id") else "",
+               "activity": run_activity(run["session_id"]) if run.get("session_id") else {}}
     elif st == "ready" and name in sync:
         st = "needs sync"
     last = (runs(name) or [None])[-1]

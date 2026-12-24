@@ -291,3 +291,39 @@ def test_budget_groups_and_adjusts(home, monkeypatch):
     text = asyncio.run(go())
     assert "used 2% of 20% so far" in text and "▌   " in text and "allowances sum 70% / 100%" in text
     assert caps == [("a@x", 2, 11.0), ("b@x", 3, 9.0)]
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_autorun_section_lists_running_agents(home, monkeypatch, old):
+    """The running agents and the main session's last call; nothing from a perchd without `activity`."""
+    run = {"project": "app", "session_id": "s-run", "started": NOW}
+    agent = {"model": "claude-sonnet-5-5", "tool": "Bash", "detail": "python " + "x" * 300, "at": NOW}
+    activity = {"agents": [{**agent, "desc": f"agent {i}", "state": "running"} for i in range(7)]
+                + [{**agent, "desc": "old one", "state": "done"}],
+                "main": {"tool": "Read", "detail": "a.py", "at": NOW}}
+    project = {"name": "app", "path": "/p/app", "roadmap": "ROADMAP.md", "account": "auto", "priority": 50,
+               "enabled": True, "paused": False, "state": "running", "blocked": None, "done": 1, "total": 2}
+    fake_hub(home, monkeypatch, [], {"projects": [project], "running": run, "runs": [run]})
+    base = AutorunApp.call
+
+    async def call(self, host, *args, **kw):
+        if args[:1] == ("show",):
+            return True, json.dumps({"running": run if old else {**run, "activity": activity}})
+        return await base(self, host, *args, **kw)
+    monkeypatch.setattr(AutorunApp, "call", call)
+
+    async def go():
+        app = AutorunApp()
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause(0.5)
+            app.push_screen(ProjectScreen("local:/p/app"))
+            await pilot.pause(0.8)
+            return app.screen.query_one("#strip", Static).render().plain
+    text = asyncio.run(go())
+    assert "running" in text
+    if old:
+        assert "agents" not in text and "main" not in text
+        return
+    assert "agents  7 running · 1 done" in text and "+2 more" in text and "old one" not in text
+    assert "main    last: Read a.py" in text
+    assert all(len(line) <= 99 for line in text.split("\n")[1:])

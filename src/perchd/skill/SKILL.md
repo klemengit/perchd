@@ -67,7 +67,8 @@ for a server). Act only when the person asks.
    project's checks. Pull, merge or push only when the person says so.
    Autorun never pushes.
 7. **Stop a run.** `perchd stop-run [NAME]` stops the running run within
-   seconds; its end reason is `stopped by hand`. Uncommitted edits stay in
+   seconds (with several runs going, NAME is needed; a machine runs up to
+   `max_parallel_runs`, default 2, never two of one project); its end reason is `stopped by hand`. Uncommitted edits stay in
    the project, so the next run sees "needs sync" until they are committed or
    discarded. `perchd set project NAME paused true` keeps it from starting
    again.
@@ -88,7 +89,7 @@ the scheduler's next decision.
                "eligible": false, "reason": "outside the run window"}],
  "projects": [{"name": "myproject", "path": "/home/user/projects/myproject", "state": "ready",
                "priority": 50, "account": "auto", "marked": true, "blocked": null, "done": 3, "total": 9}],
- "running": null, "decision": {"project": null, "reason": "outside the run window"},
+ "running": null, "runs": [], "decision": {"project": null, "reason": "outside the run window"},
  "budget": [...], "samples": [...]}
 ```
 

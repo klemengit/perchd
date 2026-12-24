@@ -289,8 +289,12 @@ A run starts only while an account is under its limits:
   usage is above this;
 - `max_minutes` (0): a time limit per run, 0 for none.
 
-A run goes on step after step. A watchdog checks usage every 5 minutes and
-stops the run when the account reaches its allowance so far or a limit, when
+Up to `max_parallel_runs` (default 2) runs go at once on one machine, never two
+of one project. Set it per machine in the hub's settings (`s`, then `-` / `+`)
+or with `perchd set max_parallel_runs N`.
+
+A run goes on step after step. A watchdog checks usage every 5 minutes (every
+2 while more than one run goes) and stops the run when the account reaches its allowance so far or a limit, when
 the run window ends, or at the account's weekly reset. No run starts in the
 last 15 minutes before a weekly reset.
 
@@ -364,7 +368,8 @@ projects_dir = "~/projects"       # where a promoted inbox session goes
 recent_days = 14                  # closed folders older than this are hidden
 ```
 
-`s` in the hub changes the run window and limits on all machines at once, and
+`s` in the hub changes the run window and limits on all machines at once (the
+number of parallel runs per machine), and
 `p` pauses autorun on all machines. The [reference](docs/reference.md#configuration) shows the full
 example.
 

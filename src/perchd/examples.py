@@ -14,6 +14,8 @@ CONFIG = '''\
 # start_time = "17:00"
 # end_time = "07:00"
 # paused = false                                # true: no unattended runs on this machine
+# max_parallel_runs = 2                         # runs that may go at once on this machine (1 to 5);
+#                                               # never two of one project
 
 # Usage limits of each subscription account, in % of its weekly (7-day) limit.
 # allowance_curve = [5, 5, 5, 5, 5, 25, 50]     # allowance of autorun per day of each account's own

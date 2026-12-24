@@ -161,13 +161,16 @@ class Overview(Static):
             t.append("\n")
         c = st["config"]
         t.append(" autorun ", DIM).append(f"{c['start_time']}–{c['end_time']}  ", FG)
-        runs = [(h, app.data[h]["status"]["running"]) for h in app.online() if app.data[h]["status"].get("running")]
+        runs = [(h, rs) for h in app.online() if (rs := hubfolders.runs_of(app.data[h]["status"]))]
         if c.get("paused"):
             t.append("paused on all machines", AMBER)
         elif runs:
-            h, r = runs[0]
-            t.append("● ", BLUE).append(f"running {r.get('project')} on ", FG).append(h, CYAN)
-            t.append(f" for {ago(r.get('started'))}", DIM)
+            t.append("● ", BLUE)
+            for i, (h, rs) in enumerate(runs):
+                t.append(" · " if i else "", DIM)
+                t.append(f"running {', '.join(str(r.get('project')) for r in rs)} on ", FG).append(h, CYAN)
+                if len(rs) == 1:
+                    t.append(f" for {ago(rs[0].get('started'))}", DIM)
         elif st["window"]["inside"]:
             t.append("in window", TEAL).append(f" · next: {st['decision']['reason']}", DIM)
         else:
@@ -891,6 +894,30 @@ class InboxScreen(InboxRows, Screen):
             self.inbox_done(r)
 
 # ---------------------------------------------------------------- project
+def activity_lines(act, width, shown=5):
+    """The autorun section's lines on a run's subagents (running ones listed) and its own last tool call."""
+    def line(left, age):
+        left.truncate(max(0, width - 6), overflow="ellipsis", pad=True)
+        return left.append(f"{age:>6}", DIM)
+
+    agents, main, out = act.get("agents") or [], act.get("main") or {}, []
+    if agents:
+        running = [a for a in agents if a["state"] == "running"]
+        out.append(Text("agents  ", DIM).append(f"{len(running)} running · {len(agents) - len(running)} done", DIM))
+        desc_w = max(12, min(36, width * 35 // 100))
+        for a in running[:shown]:
+            desc = Text(a["desc"].replace("\n", " "), FG)
+            desc.truncate(desc_w, overflow="ellipsis", pad=True)
+            model = next((m for m in ("opus", "sonnet", "haiku", "fable") if m in a["model"]), a["model"])
+            left = Text("  ").append_text(desc).append(f"  {model[:6]:<6}  {a['tool']}  {a['detail']}", DIM)
+            out.append(line(left, short_ago(a["at"])))
+        if len(running) > shown:
+            out.append(Text(f"  +{len(running) - shown} more", DIM))
+    if main:
+        out.append(line(Text(f"main    last: {main['tool']} {main['detail']}", DIM), short_ago(main["at"])))
+    return out
+
+
 class ProjectScreen(Screen):
     """One project folder in hop's style: live and past sessions (a letter opens one), the conversation
     of the cursor row and, below it, the autorun state."""
@@ -946,6 +973,7 @@ class ProjectScreen(Screen):
         self.letters: dict = {}     # row letter -> table line
         self.previews: dict = {}
         self.steps: dict = {}  # session id -> first line of the run's last reply
+        self.activity: dict = {}  # session id -> what the run and its subagents did last
         self.why = ""          # why the past sessions could not be read
         self.width_ = 0
         self.last_row = 0
@@ -1160,6 +1188,8 @@ class ProjectScreen(Screen):
         self.render_strip(h, p)
         if run and run.get("session_id"):
             self.fetch_step(run["session_id"])
+        if run and p and run.get("session_id"):
+            self.fetch_activity(h, p["name"], run["session_id"])
         self.show_preview()
         self.query_one(HopBar).sync()
 
@@ -1168,6 +1198,18 @@ class ProjectScreen(Screen):
         """What the run is doing, for the autorun section: the first line of its last reply."""
         res, _ = await self.app.conversation(self.sp["machine"], sid)
         if res and self.keep_step(sid, res):
+            self.render_strip(*self.current())
+
+    @work(exclusive=True, group="activity")
+    async def fetch_activity(self, h, name, sid):
+        """The run's subagents and last tool call, from `show` on its machine (an older perchd sends none)."""
+        ok, out = await self.app.call(h, "show", name, "--json")
+        try:
+            act = (json.loads(out)["running"] or {}).get("activity") or {} if ok else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            act = None
+        if act is not None and act != self.activity.get(sid):
+            self.activity[sid] = act
             self.render_strip(*self.current())
 
     def keep_step(self, sid, res):
@@ -1198,6 +1240,8 @@ class ProjectScreen(Screen):
             step = self.steps.get(run.get("session_id"))
             if step:
                 t.append("\n  now: " + step, DIM)
+            for line in activity_lines(self.activity.get(run.get("session_id")) or {}, width - 3):
+                t.append("\n  ").append_text(line)
             return self.query_one("#strip", Static).update(t)
         else:
             t.append_text(state_text(p["state"]))
@@ -1705,7 +1749,7 @@ class AutorunApp(App):
     #sessions > .datatable--cursor, #sessions:focus > .datatable--cursor { background: $tn-bg; }
     #convrule { height: 2; padding-top: 1; background: $tn-bg; }
     #preview { height: 1fr; padding: 0 2; background: $tn-bg; scrollbar-size-vertical: 1; }
-    #strip { height: auto; max-height: 5; padding-top: 1; background: $tn-bg; text-wrap: nowrap;
+    #strip { height: auto; max-height: 12; padding-top: 1; background: $tn-bg; text-wrap: nowrap;
         text-overflow: ellipsis; margin-bottom: 1; }
     #hint { height: 1; }
     LogScreen, InputScreen, AnswerScreen, PickHostScreen, FolderPicker { align: center middle; }
@@ -1968,7 +2012,7 @@ class AutorunApp(App):
         return {h: d.get("status") for h, d in self.data.items()}
 
     def autorun_of(self, sp):
-        """The running autorun record (running.json) when it works on this folder's project, else None."""
+        """The running autorun record when it works on this folder's project, else None."""
         return hubfolders.autorun_of(sp, self.statuses(), self.online())
 
     def marked(self, sp):
@@ -3103,6 +3147,12 @@ class AutorunApp(App):
         if self.main_status():
             from perchd.admin import SettingsScreen
             self.push_screen(SettingsScreen())
+
+    def set_host_setting(self, host, key, value):
+        """Set a setting of one machine (debounced: - and + repeat)."""
+        self.data[host]["status"]["config"][key] = value
+        self.debounce((key, host), 0.6, lambda: self.send(host, "set", key, json.dumps(value)))
+        self.changed()
 
     def set_setting(self, key, value):
         """Set one global setting on every online machine (the cap is account-wide)."""

@@ -486,7 +486,14 @@ the README.
 ## Autorun
 
 Every tick samples usage. Inside the run window (default 17:00 to 07:00), each
-tick starts at most one run. A run finds the project's plan (CLAUDE.md,
+tick starts at most one run. Up to `max_parallel_runs` runs (default 2) go at
+once on a machine, never two of one project; `perchd set max_parallel_runs 1`,
+or `-` / `+` on that machine's row in the hub's settings (`s`), changes it. With
+more than 1, the timer's tick starts each run in its own transient user unit
+(`systemd-run --user --collect --unit perchd-run-PROJECT-TIME`) and ends, so
+that the next tick is not blocked; without `systemd-run`, or when it fails, the
+tick runs the project itself. Runs on one account share its usage: each stops
+when the account reaches its allowance or a limit. A run finds the project's plan (CLAUDE.md,
 AGENTS.md, AUTORUN.md, a roadmap or plan file, open issues, OpenSpec changes)
 and works through it step by step, with a local commit per step. When a project
 needs a decision from you, the session writes the reason to
@@ -505,13 +512,14 @@ runs. Ahead and behind: not run, "needs sync: N ahead, M behind origin". A
 project that is not run gets the state "needs sync" and its reason in
 `needs_sync.json` in the state dir; the same tick tries the next project. Every
 tick checks again, so the mark clears once the copy is in sync (`perchd unblock`
-clears it too). The note is `sync` in the run record and in `running.json`.
+clears it too). The note is `sync` in the run record.
 
 Every run prompt, a custom one too, ends with a rule for shared projects: look
 at remote branches, open pull requests, issue assignees and recent commits by
 others, skip what is taken, and write `.perchd/BLOCKED` if nothing is free.
 
-During a run, a watchdog samples usage every 5 minutes and stops the run
+During a run, a watchdog samples usage every 5 minutes (every 2 minutes while
+more than one run goes) and stops the run
 (SIGTERM to its process group, SIGKILL 30 s later) for one of these reasons,
 recorded as `stopped` in the run record:
 
@@ -520,7 +528,8 @@ recorded as `stopped` in the run record:
 - `window end`: the run window closed (not for `perchd run-now`);
 - `weekly reset`: the account's weekly reset passed;
 - `stopped by hand`: `perchd stop-run [NAME]` asked it to stop. The run checks
-  for that request every 5 s; `stop-run` waits until the run has ended.
+  for that request every 5 s; `stop-run` waits until the run has ended. With
+  several runs going, give the project name.
 
 `stopped` is null when the run ended by itself. The record also has `manual`
 (true for `run-now`). The hub and `perchd log` show the end reason: `stopped`
@@ -528,10 +537,14 @@ recorded as `stopped` in the run record:
 `time limit` (124), `killed` (143) or `failed (exit N)`. Records from older
 versions have no `stopped` or `manual`.
 
-While a run goes, `running.json` also has `manual`, and `perchd status --json`
-adds `running.limits` (used and allowed %, 5h and 7d limits, weekly reset,
-window end for scheduled runs) and `running.commits`, `last_ts`, `last` (git
-commits since the run started). With `max_minutes` above 0,
+While a run goes, its record `runs/PROJECT.json` in the state folder also has
+`manual`, and `perchd status --json` lists every going run in `runs` (`running`
+is the oldest one, for older hubs). Each has `limits` (used and allowed %, 5h and 7d limits, weekly reset,
+window end for scheduled runs) and `commits`, `last_ts`, `last` (git
+commits since the run started). `parallel` in a run record names the other
+projects that ran during it; their usage is part of the same 7-day change, so
+`perchd show` marks it "shared with". A run that an older perchd started (lock
+`run.lock`, record `running.json`) counts as a run too. With `max_minutes` above 0,
 `timeout` also ends a run after that many minutes (default 0: no time limit).
 
 Config: `~/.config/perchd/config.toml` (see [Configuration](#configuration)). State
@@ -560,7 +573,7 @@ project names.
 `perchd run-now NAME --note "TEXT"` starts a run with "Instruction for this
 run from the user: TEXT" before the prompt. The note is not kept in the
 config. It is passed to the background `tick --project` as a hidden `--note`
-argument and stored as `note` in `running.json` and in the run record.
+argument and stored as `note` in the run record.
 
 Before it spawns that tick, `run-now` makes the tick's decision itself (fresh usage, run window
 ignored). A refusal prints `not started: REASON` to stderr and exits 1. The git sync is checked
@@ -664,6 +677,8 @@ values shown are the defaults unless marked "example".
 # start_time = "17:00"
 # end_time = "07:00"
 # paused = false                                # true: no unattended runs on this machine
+# max_parallel_runs = 2                         # runs that may go at once on this machine (1 to 5);
+#                                               # never two of one project
 
 # Usage limits of each subscription account, in % of its weekly (7-day) limit.
 # allowance_curve = [5, 5, 5, 5, 5, 25, 50]     # allowance of autorun per day of each account's own

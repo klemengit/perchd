@@ -5,6 +5,7 @@ import sys
 from datetime import datetime
 
 from perchd import core
+from perchd.folders import runs_of
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -241,7 +242,8 @@ class AccountsScreen(Screen):
 
 
 class SettingsScreen(Screen):
-    """Global settings, one row each; Enter edits a value and saves it on every online machine."""
+    """Global settings, one row each; Enter edits a value and saves it on every online machine.
+    The number of parallel runs has one row per machine and is saved on that machine only."""
 
     FIELDS = [("start_time", "window start", "autorun starts (HH:MM)"), ("end_time", "window end", "autorun stops (HH:MM)"),
               ("max_5h_pct", "max 5-hour %", "no new run above this 5-hour usage"),
@@ -249,10 +251,12 @@ class SettingsScreen(Screen):
               ("max_minutes", "max minutes per run", "0 = no limit")]
     BINDINGS = [Binding("enter", "edit", priority=True), Binding("e,l,right", "edit", show=False),
                 Binding("escape,h,left", "app.pop_screen", show=False), Binding("j", "cursor(1)", show=False),
-                Binding("k", "cursor(-1)", show=False)]
-    KEYS = [("esc h", "back"), ("j k", "move"), ("e", "edit and save on all machines")]
+                Binding("k", "cursor(-1)", show=False), Binding("minus", "step(-1)", show=False),
+                Binding("plus,equals_sign", "step(1)", show=False)]
+    KEYS = [("esc h", "back"), ("j k", "move"), ("e", "edit and save"), ("- +", "parallel runs")]
     HELP = [("move", [("j k", "move"), ("esc h", "back")]),
-            ("this row", [("⏎ e l", "edit, save on all machines")]), ("more", [("q", "close the hub")])]
+            ("this row", [("⏎ e l", "edit, save on all machines"),
+                          ("- +", "parallel runs of one machine -1/+1")]), ("more", [("q", "close the hub")])]
 
     def compose(self) -> ComposeResult:
         yield Static(crumb("projects", "settings", right="all machines"), classes="top")
@@ -281,6 +285,13 @@ class SettingsScreen(Screen):
         t.clear()
         for key, label, hint in self.FIELDS:
             t.add_row(Text(label, FG), Text(str(cfg.get(key, core.DEFAULTS[key])), CYAN), Text(hint, DIM))
+        for h in self.app.online():
+            st = self.app.data[h]["status"]
+            n = st["config"].get("max_parallel_runs")
+            going = len(runs_of(st))
+            t.add_row(Text(f"parallel runs {h}", FG), Text("-" if n is None else str(n), CYAN),
+                      Text(f"{going} running now · - + change, this machine only" if n is not None
+                           else f"{going} running now · its perchd is older: run perchd deploy {h}", DIM))
         curve = cfg.get("allowance_curve", core.DEFAULTS["allowance_curve"])
         t.add_row(Text("allowance curve", FG), Text(" ".join(f"{x:g}" for x in curve), CYAN),
                   Text("% per day of each account's week; edit on the budget screen (b)", DIM))
@@ -291,8 +302,35 @@ class SettingsScreen(Screen):
         t = self.query_one(DataTable)
         t.action_cursor_down() if d > 0 else t.action_cursor_up()
 
+    def row_host(self):
+        """The machine of the parallel-runs row under the cursor, or None."""
+        i = self.query_one(DataTable).cursor_row - len(self.FIELDS)
+        hosts = self.app.online()
+        return hosts[i] if 0 <= i < len(hosts) else None
+
+    def set_parallel(self, host, n):
+        old = self.app.data[host]["status"]["config"].get("max_parallel_runs")
+        if old is None:
+            return self.app.notify(f"perchd on {host} is too old for this; run perchd deploy {host}", severity="error")
+        if not 1 <= n <= core.MAX_PARALLEL:
+            return self.app.notify(f"parallel runs: 1 to {core.MAX_PARALLEL}", severity="warning")
+        if n != old:
+            self.app.set_host_setting(host, "max_parallel_runs", n)
+
+    def action_step(self, d):
+        if h := self.row_host():
+            old = self.app.data[h]["status"]["config"].get("max_parallel_runs")
+            self.set_parallel(h, (old or 0) + d)
+
     def action_edit(self):
         row = self.query_one(DataTable).cursor_row
+        if h := self.row_host():
+            def typed(text):
+                if not text.strip().isdigit():
+                    return self.app.notify(f"parallel runs: 1 to {core.MAX_PARALLEL}", severity="error")
+                self.set_parallel(h, int(text))
+            old = self.app.data[h]["status"]["config"].get("max_parallel_runs", "")
+            return self.app.prompt(f"parallel runs {h}: ", str(old), typed)
         if row >= len(self.FIELDS):
             return self.app.notify("the allowance curve is edited on the budget screen (b)")
         key, label, _ = self.FIELDS[row]

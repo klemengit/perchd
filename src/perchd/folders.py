@@ -64,11 +64,17 @@ def marked(sp, status):
     return (h, p) if p else (None, None)
 
 
+def runs_of(st):
+    """The run records in one host's `perchd status`; an older perchd sends only `running`."""
+    st = st or {}
+    return st["runs"] if "runs" in st else [st["running"]] if st.get("running") else []
+
+
 def autorun_of(sp, status, online):
-    """The running autorun record (running.json) when it works on this folder's project, else None."""
+    """The running autorun record when it works on this folder's project, else None."""
     h, p = marked(sp, status)
-    r = (status.get(h) or {}).get("running") if p and h in online else None
-    return r if r and r.get("project") == p["name"] else None  # status is per host, so the host matches
+    runs = runs_of(status.get(h)) if p and h in online else []
+    return next((r for r in runs if r.get("project") == p["name"]), None)  # status is per host, so the host matches
 
 
 def in_inbox(f, inbox_dirs):
