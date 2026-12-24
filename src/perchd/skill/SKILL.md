@@ -41,7 +41,9 @@ for a server). Act only when the person asks.
 
 1. **Make a project autorun.** `perchd add NAME PATH` (flags: `--roadmap`,
    `--priority`, `--account`), then `perchd status`: the project must show
-   `ready`. Without a timer on that machine only `run-now` starts it
+   `ready`. `off` means unmarked: add `--autorun on`. Marked (`m` in the hub) is
+   the one switch for the timer; `paused` holds a marked project; `run-now`
+   works either way. Without a timer on that machine only `run-now` starts it
    (`perchd deploy HOST --timer`, see below).
 2. **Start it now.** `perchd run-now NAME [--note "TEXT"]`. The note is an
    extra instruction for this run only. It ignores the run window, not the

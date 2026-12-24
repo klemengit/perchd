@@ -133,8 +133,8 @@ The key bar at the bottom shows only the actions of the selected row. Press `?` 
 | T | send the project on the row (folder with .git, and all its Claude sessions) to another machine; the source stays as it is |
 | v | live session: conversation or raw terminal screen |
 | x / H | forget a closed folder / show hidden folders |
-| m | mark the folder for autorun (again: unmark, settings kept) |
-| - + / space / r | autorun priority / pause / run now |
+| m | mark the folder for autorun: the timer runs it in the run window (again: unmark, settings kept) |
+| - + / space / r | autorun priority / pause / run now (also on an unmarked project) |
 | b / c / s / S | budget / accounts / settings list (Enter edits a value, saved on all machines) / edit config files |
 | q | close the hub (popup, resident or window hub: hide it) |
 

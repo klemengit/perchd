@@ -355,8 +355,7 @@ class ProjectEditScreen(Screen):
             ("path", "path on machine", "checked on the machine"),
             ("roadmap", "roadmap file", "optional; the agent finds the plan anyway"),
             ("priority", "priority", "0-100, higher runs first"),
-            ("account", "account", "Enter: pick an account; auto = any"),
-            ("enabled", "autorun", "Enter: on (scheduled) or off (manual only)")]
+            ("account", "account", "Enter: pick an account; auto = any")]
     BINDINGS = [Binding("enter", "edit", priority=True), Binding("e,l,right,space", "edit", show=False),
                 Binding("escape,h,left,backspace", "app.pop_screen", show=False), Binding("j", "cursor(1)", show=False),
                 Binding("k", "cursor(-1)", show=False)]
@@ -369,7 +368,7 @@ class ProjectEditScreen(Screen):
         self.hosts, self.accounts, self.host = list(hosts), list(accounts), host
         self.p = {"name": proj["name"], "path": proj.get("path", ""), "roadmap": proj.get("roadmap") or "ROADMAP.md",
                   "priority": int(proj.get("priority", 50)), "account": str(proj.get("account") or "auto"),
-                  "enabled": bool(proj.get("enabled", True))}
+                  "marked": bool(proj.get("marked", True))}  # no row: `add` keeps it over a rename or move
         self.busy = False
 
     def compose(self) -> ComposeResult:
@@ -397,7 +396,7 @@ class ProjectEditScreen(Screen):
         v = self.host if key == "machine" else self.p[key]
         if key == "account":
             return self.app.acc_label(v)
-        return ("on" if v else "off") if key == "enabled" else str(v)
+        return str(v)
 
     def refresh_view(self):
         t = self.query_one(DataTable)
@@ -433,13 +432,11 @@ class ProjectEditScreen(Screen):
             return self.app.prompt(f"{label}: ", str(self.p[key]), done)
         if key == "machine":
             opts, cur = self.hosts, self.host
-        elif key == "account":
-            opts, cur = ["auto"] + [a for a in self.accounts if a != "auto"], self.p["account"]
         else:
-            opts, cur = [True, False], self.p["enabled"]
+            opts, cur = ["auto"] + [a for a in self.accounts if a != "auto"], self.p["account"]
         if len(opts) < 2:
             return self.app.notify(f"{label}: no other option", severity="warning")
-        if key == "enabled" or len(opts) == 2:  # two options: Enter switches
+        if len(opts) == 2:  # two options: Enter switches
             return self.change(key, opts[(opts.index(cur) + 1) % len(opts) if cur in opts else 0])
 
         def picked(v):  # more options: pick from a list, so a move happens once
@@ -459,7 +456,7 @@ class ProjectEditScreen(Screen):
         try:
             ok, out = await self.app.call(host, "add", new["name"], new["path"], "--roadmap", new["roadmap"],
                                           "--priority", str(new["priority"]), "--account", new["account"],
-                                          "--autorun", "on" if new["enabled"] else "off")
+                                          "--autorun", "on" if new["marked"] else "off")
             if not ok:
                 return self.app.notify(out.strip().splitlines()[-1] if out.strip() else "failed", severity="error")
             if (host, new["name"]) != (self.host, self.p["name"]):

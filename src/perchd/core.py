@@ -136,7 +136,18 @@ def load_config():
     raw = tomllib.loads(p.read_text()) if p.exists() else {}
     cfg = {**DEFAULTS, **raw}
     cfg["projects"] = {n: {**PROJECT_DEFAULTS, **v} for n, v in raw.get("projects", {}).items()}
+    for p in cfg["projects"].values():
+        fold_enabled(p)
     return cfg
+
+
+def fold_enabled(p):
+    """Fold the old `enabled` switch of project `p` into `marked`, the one on/off switch of autorun.
+
+    `enabled` stays in the config, always True, for older perchd versions that read it.
+    """
+    if not p["enabled"]:
+        p["marked"], p["enabled"] = False, True
 
 
 _zone = None
@@ -701,17 +712,15 @@ def pick_account(infos):
 def project_state(p):
     """Return the state of one project, ignoring the global run lock.
 
-    archived and manual (autorun off) projects are never scheduled; manual
-    projects can still be started with run-now.
+    archived and off (not marked) projects are never scheduled; off projects
+    can still be started with run-now.
     """
     done, total = progress(p)
     if p.get("archived"):
         return "archived"
-    if not p.get("marked", True):  # unmarked in the hub: settings kept, never run
-        return "unmarked"
     if blocked(p):
         return "blocked"
-    if not p["enabled"]:
+    if not p.get("marked", True):  # settings kept, never scheduled
         return "off"
     if p["paused"] or p["priority"] <= 0:
         return "paused"

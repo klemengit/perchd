@@ -52,16 +52,21 @@ def entry(folders, machine, path):
     return f
 
 
-def marked(sp, status):
-    """(host, autorun project) registered for this folder's path on its machine, or (None, None).
+def known(sp, status):
+    """(host, project) registered for this folder's path on its machine, marked or not, else (None, None).
     `status`: host -> its `perchd status` (or None)."""
     if not sp:
         return None, None
     h = host_of(sp["machine"])
     st = status.get(h)
-    p = next((x for x in (st or {}).get("projects", []) if x["path"] == sp["path"]
-              and x.get("marked", True)), None)
+    p = next((x for x in (st or {}).get("projects", []) if x["path"] == sp["path"]), None)
     return (h, p) if p else (None, None)
+
+
+def marked(sp, status):
+    """(host, project) as `known`, only when it is marked for autorun."""
+    h, p = known(sp, status)
+    return (h, p) if p and p.get("marked", True) else (None, None)
 
 
 def runs_of(st):
@@ -72,7 +77,7 @@ def runs_of(st):
 
 def autorun_of(sp, status, online):
     """The running autorun record when it works on this folder's project, else None."""
-    h, p = marked(sp, status)
+    h, p = known(sp, status)  # a run started by hand may be on an unmarked project
     runs = runs_of(status.get(h)) if p and h in online else []
     return next((r for r in runs if r.get("project") == p["name"]), None)  # status is per host, so the host matches
 

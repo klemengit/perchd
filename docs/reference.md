@@ -52,8 +52,9 @@ are kept.
 Autorun is off for every folder. `m` marks a folder for autorun: the hub adds
 an autorun project with the folder's name and path on its machine
 (`perchd add NAME PATH --autorun on --priority 50 --account auto`), and `m`
-again unmarks it (`perchd set project NAME marked false`): it never runs, but
-its settings stay, and the next `m` restores them. Each machine's `config.toml` is the
+again unmarks it (`perchd set project NAME marked false`): the timer never runs
+it, but `r` (or `perchd run-now`) still does. Space pauses a marked project.
+Its settings stay, and the next `m` restores them. Each machine's `config.toml` is the
 only list of its autorun projects; the hub matches them to folders by machine
 and path. The priority and autorun columns show only for marked folders.
 
@@ -194,7 +195,8 @@ that work the same everywhere (q, Esc, /, i, o, a, 0-9, b, c, s, S, p, R). `?` o
 list of every key of the current screen, grouped; Esc, q or ? closes it.
 The autorun
 keys (- +, space, r, e, u, A, L) appear when the row's folder is marked for
-autorun, u only when the project is blocked, K only on a live idle session,
+autorun (r also on an unmarked project that has settings), u only when the
+project is blocked, K only on a live idle session,
 N and M only on a session row, H only when something is hidden. A key that
 does not apply does nothing or shows a short notice. Easy-to-undo actions
 (forget, unmark) have no confirm, only a notice: unmark (m) turns autorun off
@@ -717,10 +719,9 @@ values shown are the defaults unless marked "example".
 # roadmap = "ROADMAP.md"                        # optional; its checkboxes show progress
 # priority = 50                                 # higher runs first
 # account = "auto"                              # or an email: always this account
-# enabled = true
 # paused = false
 # archived = false
-# marked = true                                 # false: autorun off, settings kept
+# marked = true                                 # the one autorun switch; false: the timer never runs it
 # claude_args = ["--dangerously-skip-permissions"]
 # agy_args = ["--dangerously-skip-permissions"]   # flags of agy sessions the hub starts or resumes here
 # prompt = "..."                                # overrides the global prompt

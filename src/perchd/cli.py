@@ -57,7 +57,8 @@ def cmd_set(args):
         if a[1] not in cfg["projects"]:
             sys.exit(f"unknown project {a[1]}")
         v = core.parse_value(a[3])
-        cfg["projects"][a[1]][a[2]] = account_email(cfg, str(v)) if a[2] == "account" else v
+        key = "marked" if a[2] == "enabled" else a[2]  # older hubs send `enabled`
+        cfg["projects"][a[1]][key] = account_email(cfg, str(v)) if key == "account" else v
     elif len(a) == 2:
         v = core.parse_value(a[1])
         if a[0] == "max_parallel_runs" and (type(v) is not int or not 1 <= v <= core.MAX_PARALLEL):
@@ -87,7 +88,7 @@ def format_show(d):
     c, out = d["config"], []
     out.append(f"{d['name']}: {d['state']}  ({d['progress']['done']}/{d['progress']['total']} roadmap items,"
                f" {d['runs_today']} runs today)")
-    flags = [k for k in ("enabled", "paused", "marked", "archived") if c[k]] or ["none"]
+    flags = [k for k in ("paused", "marked", "archived") if c[k]] or ["none"]
     out.append(f"  path {c['path']}  roadmap {c['roadmap']}\n  account {c['account']}  priority {c['priority']}"
                f"  prompt {c['prompt']}  flags {', '.join(flags)}")
     if d.get("finished"):
@@ -262,7 +263,7 @@ def cmd_add(args):
     if args.priority is not None:
         new["priority"] = args.priority
     if args.autorun is not None:
-        new["enabled"] = args.autorun == "on"
+        new["marked"] = args.autorun == "on"
     cfg["projects"][args.name] = new
     core.save_config(cfg)
     if not (path / args.roadmap).exists():
@@ -432,7 +433,7 @@ def main():
     a.add_argument("--roadmap", default="ROADMAP.md")
     a.add_argument("--priority", type=int)
     a.add_argument("--account", default="auto")
-    a.add_argument("--autorun", choices=["on", "off"], help="schedule the project (default on for new projects)")
+    a.add_argument("--autorun", choices=["on", "off"], help="mark the project for autorun (default on for new projects)")
     se = sub.add_parser("sessions", help="past Claude sessions (JSON)")
     se.add_argument("path", nargs="?", help="project path; without it: a summary of every project")
     se.add_argument("--json", action="store_true")

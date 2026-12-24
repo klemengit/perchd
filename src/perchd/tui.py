@@ -177,7 +177,7 @@ class Overview(Static):
             m = st["window"]["opens_in_min"]
             t.append("idle", FG).append(f" · starts in {m // 60}h {m % 60}m", DIM)
         no_timer = [h for h in app.online() if app.data[h]["status"].get("timer") is False
-                    and any(p["enabled"] and p.get("marked", True) for p in app.data[h]["status"]["projects"])]
+                    and any(p.get("marked", True) for p in app.data[h]["status"]["projects"])]
         if no_timer:
             t.append(" · ", DIM).append(f"no timer on {', '.join(no_timer)}: autorun projects there never run", AMBER)
         for h, why in app.host_problems():
@@ -476,6 +476,8 @@ class HomeScreen(InboxRows, Screen):
             if p.get("blocked"):
                 k += [("u", "unblock"), ("w", "answer")]
             k += [("A", "account"), ("L", "log")]
+        elif sp and self.app.known(sp)[1]:
+            k.append(("r", "run"))
         return k + [("b", "budget"), ("c", "accounts"), ("s", "settings"), ("S", "edit config"), ("p", "pause all"),
                     ("q", "close")]
 
@@ -622,7 +624,7 @@ class HomeScreen(InboxRows, Screen):
                      self.live_cell(sp["agents"], run, past_end(app, h, run)) if live else Text(gone, DIM),
                      Text("now" if live else ago(sp.get("seen")), DIM),
                      Text(tokens(s.get("tokens_today")), dim or FG) if p else Text(""),
-                     Text(f"{p['priority']:>3}", FG) if p and p["enabled"] else Text(""),
+                     Text(f"{p['priority']:>3}", FG) if p else Text(""),
                      state_text(st) if st else Text("")]
             t.add_row(*cells)
             self.rows.append(sp["key"])
@@ -950,6 +952,8 @@ class ProjectScreen(Screen):
         k = [("key", "open")] if self.letters else []
         k += [("j/k", "move"), ("n", "new")]
         k += [("r", "autorun now"), ("spc", "pause")] if p else [("m", "mark for autorun")]
+        if not p and self.sp and self.app.known(self.sp)[1]:
+            k.append(("r", "autorun now"))
         if p and p.get("blocked"):
             k += [("w", "answer"), ("u", "unblock")]
         return k + [("?", "keys"), ("h", "back"), ("q", "hide" if self.app.resident else "close")]
@@ -1188,8 +1192,10 @@ class ProjectScreen(Screen):
         self.render_strip(h, p)
         if run and run.get("session_id"):
             self.fetch_step(run["session_id"])
-        if run and p and run.get("session_id"):
-            self.fetch_activity(h, p["name"], run["session_id"])
+        if run and run.get("session_id"):
+            rh, rp = self.app.known(sp)
+            if rp:
+                self.fetch_activity(rh, rp["name"], run["session_id"])
         self.show_preview()
         self.query_one(HopBar).sync()
 
@@ -1220,15 +1226,20 @@ class ProjectScreen(Screen):
     def render_strip(self, h, p):
         """The autorun section: state, then (while a run goes) its limits and current step, else the last run."""
         width = self.app.size.width - 1
+        run = self.app.autorun_of(self.sp)
         if not p:
-            t = rule("autorun", width).append("\n  off for this project · m marks it for autorun", DIM)
-            return self.query_one("#strip", Static).update(t)
+            old = self.app.known(self.sp)[1]  # unmarked: `r` still runs it, and that run shows here
+            if not (old and run):
+                t = rule("autorun", width).append("\n  off for this project · m marks it for autorun", DIM)
+                if old:
+                    t.append(" · r runs it once", DIM)
+                return self.query_one("#strip", Static).update(t)
+            p = old
         side = f"prio {p['priority']}"
         if p["total"]:
             side = f"roadmap {p['done']}/{p['total']} · {side}"
         t = rule("autorun", width, side).append("\n  ")
-        run = self.app.autorun_of(self.sp)
-        if run:  # a run started by hand goes on while the project is off for the timer
+        if run:  # a run started by hand goes on while the project is unmarked
             t.append("● ", GREEN).append(f"running {ago(run.get('started')).replace(' ', '')}", FG)
             if "manual" in run:
                 t.append(" · ", DIM).append("by hand" if run["manual"] else "scheduled", DIM)
@@ -1241,8 +1252,6 @@ class ProjectScreen(Screen):
             for line in activity_lines(self.activity.get(run.get("session_id")) or {}, width - 3):
                 t.append("\n  ").append_text(line)
             return self.query_one("#strip", Static).update(t)
-        elif not p["enabled"]:
-            t.append("disabled", DIM).append(" · e turns it on, r runs it once", DIM)
         else:
             t.append_text(state_text(p["state"]))
             if p.get("sync"):
@@ -2018,6 +2027,10 @@ class AutorunApp(App):
     def marked(self, sp):
         """(host, autorun project) registered for this space's path on its machine, or (None, None)."""
         return hubfolders.marked(sp, self.statuses())
+
+    def known(self, sp):
+        """As `marked`, also for a project that is not marked."""
+        return hubfolders.known(sp, self.statuses())
 
     def on_mount(self):
         if self.mem.pop("migrated", False):
@@ -2992,8 +3005,7 @@ class AutorunApp(App):
         h, p = self.current()
         if not p:
             return self.unmarked()
-        if p["enabled"]:
-            self.set_project(h, p, "priority", min(100, max(0, p["priority"] + delta)), delay=0.6)
+        self.set_project(h, p, "priority", min(100, max(0, p["priority"] + delta)), delay=0.6)
 
     def action_toggle_project(self):
         h, p = self.current()
@@ -3013,6 +3025,8 @@ class AutorunApp(App):
 
     def action_run_now(self):
         h, p = self.current()
+        if not p and self.cur_space():
+            h, p = self.known(self.cur_space())  # an unmarked project runs by hand too
         if not p:
             return self.unmarked()
         p["state"] = "starting"
